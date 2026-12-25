@@ -7,112 +7,44 @@ import {
 } from "../constants";
 import "reflect-metadata";
 import { PACKAGE_NAME, VERSION } from "../version";
+import { resolveFlavour } from "../decoration/metadataLink";
 import {
-  resolvePendingDecorators,
-  resolveFlavour,
-} from "../decoration/metadataLink";
+  clonePublicMetadataValue as cloneValue,
+  isPlainObject as isPlainMetadataObject,
+  mergeMetadataChain as mergeChain,
+  mergePlainObjects as mergeObjects,
+} from "./value";
+import {
+  getValueBySplitter,
+  innerGet as innerGetValue,
+  innerSet as innerSetValue,
+  recordPropertyKeys,
+  setValueBySplitter,
+} from "./store";
+import {
+  collectConstructorChain as collectChain,
+  describeModel,
+  listMethods,
+  listProperties,
+  methodParam,
+  methodParams,
+  methodReturn,
+  metadataSymbol,
+  propertyType,
+  ReflectionHost,
+  resolveCanonicalConstructor,
+} from "./reflection";
+import {
+  ResolvedMetadataEntry,
+  ResolutionHost,
+  resolveMetadataKey,
+} from "./resolve";
 
-/**
- * @description Retrieves a nested value from an object given a path.
- * @summary Walks an object structure using a splitter-delimited path and returns the value at that location or `undefined` if any key is missing.
- * @param {Record<string, any>} obj Object to traverse for the lookup.
- * @param {string} path Splitter-delimited path to the desired value (e.g., "a.b.c").
- * @param {string} [splitter=ObjectKeySplitter] Delimiter used to separate the path segments.
- * @return {any|undefined} Value resolved at the given path or `undefined` when not found.
- * @function getValueBySplitter
- * @mermaid
- * sequenceDiagram
- *   participant C as Caller
- *   participant F as getValueBySplitter
- *   participant O as Object
- *   C->>F: (obj, path, splitter)
- *   F->>F: split path into keys
- *   loop for each key
- *     F->>O: access current[key]
- *     alt missing or nullish
- *       F-->>C: return undefined
- *     end
- *   end
- *   F-->>C: return final value
- * @memberOf module:decoration
- */
-export function getValueBySplitter(
-  obj: Record<string, any>,
-  path: string,
-  splitter: string = ObjectKeySplitter
-): any {
-  const keys = path.split(splitter);
-  let current = obj;
-
-  for (const key of keys) {
-    if (
-      current === null ||
-      current === undefined ||
-      !Object.prototype.hasOwnProperty.call(current, key)
-    )
-      return undefined;
-    current = current[key];
-  }
-
-  return current;
-}
-
-/**
- * @description Sets a nested value on an object given a path.
- * @summary Traverses or creates intermediate objects following a splitter-delimited path and assigns the provided value at the destination key.
- * @param {Record<string, any>} obj Object to mutate while drilling into nested keys.
- * @param {string} path Splitter-delimited destination path (e.g., "a.b.c").
- * @param {any} value Value to set at the destination node.
- * @param {string} [splitter=ObjectKeySplitter] Delimiter used to separate the path segments.
- * @return {void}
- * @function setValueBySplitter
- * @mermaid
- * sequenceDiagram
- *   participant C as Caller
- *   participant F as setValueBySplitter
- *   participant O as Object
- *   C->>F: (obj, path, value, splitter)
- *   F->>F: split path into keys
- *   loop for each key
- *     alt key missing
- *       F->>O: create intermediate object
- *     else key exists
- *       F->>O: descend into existing object
- *     end
- *   end
- *   F-->>C: void
- * @memberOf module:decoration
- */
-export function setValueBySplitter(
-  obj: Record<string, any>,
-  path: string,
-  value: any,
-  splitter = ObjectKeySplitter
-): void {
-  const keys = path.split(splitter).filter((k) => k.length > 0);
-  if (keys.length === 0) return;
-
-  let current: Record<any, any> = obj;
-
-  for (let i = 0; i < keys.length - 1; i++) {
-    const key = keys[i];
-    if (
-      current[key] === undefined ||
-      current[key] === null ||
-      typeof current[key] !== "object"
-    ) {
-      current[key] = {};
-    }
-    current = current[key];
-  }
-
-  const lastKey = keys[keys.length - 1];
-  current[lastKey] = value;
-}
+export { getValueBySplitter, setValueBySplitter };
 
 /**
  * @description Centralized runtime metadata store bound to constructors.
- * @summary Provides utilities to read and write structured metadata for classes and their members, with optional mirroring onto the constructor via a well-known symbol key. Supports nested key paths using a configurable splitter and offers both instance and static APIs.
+ * @summary Provides utilities to read and write structured metadata for classes and their members, with optional mirroring onto the constructor via a well-known symbol key. Supports nested key paths using a configurable splitter and offers both instance and static APIs; storage, reflection, and resolution mechanics are delegated to internal metadata modules while this facade preserves the public API.
  * @template M The model type the metadata belongs to.
  * @template META Extends BasicMetadata<M> representing the metadata structure.
  * @param {string} [flavour=DefaultFlavour] Optional flavour identifier applied when instantiating helper builders.
@@ -140,8 +72,48 @@ export class Metadata {
    */
   private static _metadata: Record<symbol, any> = {};
 
-  /** {@link Metadata.Symbol} per constructor (with the name it was computed for). */
-  private static _symbols = new WeakMap<object, { name: string; symbol: symbol }>();
+  private static _revision = 0;
+  private static _cacheStore = this._metadata;
+  private static _cacheSplitter = ObjectKeySplitter;
+  private static _resolved = new WeakMap<Constructor, ResolvedMetadataEntry>();
+
+  /**
+   * @description Metadata generation shared by consumers caching derived schema data.
+   * @summary Synchronizes the cache first and returns the current revision, which increases whenever metadata is invalidated.
+   * @private
+   * @returns {number} Current metadata revision.
+   */
+  private static get revision(): number {
+    this.synchronizeCache();
+    return this._revision;
+  }
+
+  /**
+   * @description Invalidates inherited lookups after metadata changes.
+   * @summary Advances the revision, clears the resolved metadata cache, and re-binds the cache to the current metadata store and splitter. Call this after changing mirrored metadata, retained input objects, or constructor prototypes directly; ordinary Metadata.set() calls and decorator rollback invalidate automatically.
+   * @private
+   * @returns {void}
+   */
+  private static invalidate(): void {
+    this._revision++;
+    this._resolved = new WeakMap();
+    this._cacheStore = this._metadata;
+    this._cacheSplitter = this.splitter;
+  }
+
+  /**
+   * @description Ensures the resolution cache matches the current metadata store and splitter.
+   * @summary Invalidates the cache when the backing metadata store identity or configured splitter changed since the last synchronization.
+   * @returns {void}
+   */
+  private static synchronizeCache(): void {
+    if (
+      this._cacheStore !== this._metadata ||
+      this._cacheSplitter !== this.splitter
+    )
+      this.invalidate();
+  }
+
   /**
    * @description Property index store keyed by constructor symbol
    * @summary Tracks property keys that have been decorated, independent of metadata bucket mutations.
@@ -166,22 +138,15 @@ export class Metadata {
 
   private constructor() {}
 
+  /**
+   * @description Resolves the interned metadata symbol for a constructor.
+   * @summary Delegates to {@link metadataSymbol}, which caches symbols per constructor and recomputes them when a class is renamed.
+   * @template M The model type described by the constructor.
+   * @param {Constructor<M>} obj Constructor, or non-function object, whose metadata symbol should be resolved.
+   * @returns {symbol} Interned symbol identifying the metadata bucket for the target.
+   */
   static Symbol<M>(obj: Constructor<M>) {
-    // `obj.toString()` serialises the whole class source, and this runs on
-    // every metadata read: cache it per constructor. Only the key is cached —
-    // never metadata values, which are always read from the live store. The
-    // symbol is the one the expression yields (a function's source does not
-    // change; a static `toString()` must be stable per constructor, as every
-    // metadata key depends on it), recomputed if the class is renamed.
-    if (typeof obj !== "function")
-      return Symbol.for(
-        [(obj as any).toString(), (obj as any).name].join(" - ")
-      );
-    const cached = this._symbols.get(obj);
-    if (cached && cached.name === obj.name) return cached.symbol;
-    const symbol = Symbol.for([obj.toString(), obj.name].join(" - "));
-    this._symbols.set(obj, { name: obj.name, symbol });
-    return symbol;
+    return metadataSymbol(obj);
   }
 
   // No scheduling or readiness tracking here; callers should only
@@ -194,15 +159,15 @@ export class Metadata {
    * @return {string[]|undefined} Array of property names or `undefined` if no metadata exists.
    */
   static properties(model: Constructor): string[] | undefined {
-    const resolvedModel = this.constr(model);
-    const symbol = this.Symbol(resolvedModel);
-    const indexed = this._propertiesIndex[symbol];
-    if (indexed && indexed.size) return [...indexed];
-    const meta = this.get(resolvedModel);
-    if (!meta || !meta.properties) return undefined;
-    return Object.keys(meta.properties);
+    return listProperties(this.reflectionHost(), model);
   }
 
+  /**
+   * @description Controls whether libraries may re-register their metadata.
+   * @summary Updates the flag consulted by {@link Metadata.registerLibrary}; when enabled, a previously registered library may be registered again instead of throwing.
+   * @param {boolean} [value=true] Whether to allow library re-registration.
+   * @returns {void}
+   */
   static allowReregistration(value = true) {
     this._allowReRegistration = value;
   }
@@ -214,9 +179,7 @@ export class Metadata {
    * @return {string[]|undefined} Array of method names or `undefined` if no metadata exists.
    */
   static methods(model: Constructor): string[] | undefined {
-    const meta = this.get(model, DecorationKeys.METHODS);
-    if (!meta) return undefined;
-    return Object.keys(meta);
+    return listMethods(this.reflectionHost(), model);
   }
 
   /**
@@ -231,23 +194,35 @@ export class Metadata {
     model: Constructor<M>,
     prop?: keyof M
   ): string | undefined {
-    return this.get(
-      model,
-      this.key(
-        DecorationKeys.DESCRIPTION,
-        (prop ? prop : DecorationKeys.CLASS) as string
-      )
-    );
+    return describeModel(this.reflectionHost(), model, prop);
   }
 
+  /**
+   * @description Resolves the flavour associated with a model.
+   * @summary Queries the globally registered flavour resolver and falls back to the library default when no resolver is registered.
+   * @param {Constructor} model Model constructor whose flavour should be resolved.
+   * @returns {string} Resolved flavour identifier.
+   */
   static flavourOf(model: Constructor): string {
     return resolveFlavour(model);
   }
 
+  /**
+   * @description Lists constructors registered under a flavour.
+   * @summary Reads the shared flavour registration bucket and returns the constructors associated with the provided flavour identifier.
+   * @param {string} flavour Flavour identifier to look up.
+   * @returns {Constructor[]} Constructors registered for the flavour, or an empty array when none exist.
+   */
   static flavouredAs(flavour: string): Constructor[] {
     return this.innerGet(Symbol.for(DecorationKeys.FLAVOUR), flavour) || [];
   }
 
+  /**
+   * @description Finds the flavour registered for a model.
+   * @summary Searches the flavour registration bucket for the canonical constructor and returns its flavour, preferring non-default flavours over the default fallback.
+   * @param {Constructor} model Model constructor whose registered flavour should be found.
+   * @returns {string|undefined} Registered flavour identifier or `undefined` when the model is not registered.
+   */
   static registeredFlavour(model: Constructor): string | undefined {
     const registry = this.innerGet(Symbol.for(DecorationKeys.FLAVOUR));
     if (!registry) return undefined;
@@ -281,10 +256,7 @@ export class Metadata {
    * @return {any[]|undefined} Array of constructor references describing each parameter or `undefined` when not available.
    */
   static params<M>(model: Constructor<M>, prop: string): any[] | undefined {
-    return this.get(
-      model,
-      this.key(DecorationKeys.METHODS, prop, DecorationKeys.DESIGN_PARAMS)
-    );
+    return methodParams(this.reflectionHost(), model, prop);
   }
 
   /**
@@ -301,13 +273,7 @@ export class Metadata {
     prop: string,
     index: number
   ): any | undefined {
-    const params = this.params(model, prop);
-    if (!params) return undefined;
-    if (index > params.length - 1)
-      throw new Error(
-        `Parameter index ${index} out of range for ${String(prop)}`
-      );
-    return params[index];
+    return methodParam(this.reflectionHost(), model, prop, index);
   }
 
   /**
@@ -319,10 +285,7 @@ export class Metadata {
    * @return {any|undefined} Constructor reference for the return type or `undefined` when not available.
    */
   static return<M>(model: Constructor<M>, prop: string): any | undefined {
-    return this.get(
-      model,
-      this.key(DecorationKeys.METHODS, prop, DecorationKeys.DESIGN_RETURN)
-    );
+    return methodReturn(this.reflectionHost(), model, prop);
   }
 
   /**
@@ -333,23 +296,18 @@ export class Metadata {
    * @return {Constructor|undefined} Constructor reference for the property type or `undefined` if not available.
    */
   static type(model: Constructor, prop: string) {
-    return this.get(model, this.key(DecorationKeys.PROPERTIES, prop));
+    return propertyType(this.reflectionHost(), model, prop);
   }
 
-/**
- * @description Resolves the canonical constructor for the given model, returning it only if the model defines its own `__original` static property (DecorationKeys.CONSTRUCTOR). Inherited `__original` values from base classes are not considered.
- * @summary Returns the stored constructor reference when the model has its own `__original` static property; otherwise returns the provided model unchanged.
- * @template M
- * @param {Constructor<M>} model Model used when recording metadata.
- * @return {Constructor<M>} Canonical constructor if stored, otherwise the provided one`.
- */
+  /**
+   * @description Resolves the canonical constructor for the given model by following its own `__original` static property (DecorationKeys.CONSTRUCTOR). Inherited `__original` values from base classes are not considered.
+   * @summary While the current constructor defines its own function-valued `__original` property, follows it recursively (unwrapping nested wrappers) until a constructor without its own `__original` is reached, stopping on cycles or non-function values; returns the provided model when no own `__original` exists.
+   * @template M
+   * @param {Constructor<M>} model Model used when recording metadata.
+   * @return {Constructor<M>} Canonical constructor if stored, otherwise the provided one`.
+   */
   static constr<M>(model: Constructor<M>): Constructor<M> {
-    if (
-      typeof model === "function" &&
-      Object.prototype.hasOwnProperty.call(model, DecorationKeys.CONSTRUCTOR)
-    )
-      return model[DecorationKeys.CONSTRUCTOR as keyof typeof model];
-    return model;
+    return resolveCanonicalConstructor(model);
   }
 
   /**
@@ -384,26 +342,19 @@ export class Metadata {
    */
   static get(model: Constructor, key?: string) {
     if (key === DecorationKeys.CONSTRUCTOR) return this.constr(model);
-    const resolvedModel = this.constr(model);
-    const constructors = this.collectConstructorChain(resolvedModel);
-    constructors
-      .filter((c) => this.isDecorated(c) === DecorationState.PENDING)
-      .forEach((constructor) => {
-        resolvePendingDecorators(constructor);
-      });
-    if (constructors.length === 0) {
-      const fallbackSymbol = Symbol.for(resolvedModel.toString());
-      return this.innerGet(fallbackSymbol, key);
-    }
-    const collectedValues = constructors
-      .map((ctor) => this.innerGet(this.Symbol(ctor), key))
-      .filter((value) => value !== undefined);
-
-    if (collectedValues.length === 0) return undefined;
-
-    return this.mergeMetadataChain(collectedValues);
+    return resolveMetadataKey(
+      this.resolutionHost(),
+      model,
+      key as string | symbol | undefined
+    );
   }
 
+  /**
+   * @description Reads the recorded decoration state for a constructor.
+   * @summary Canonicalizes the model and returns the decoration metadata value or `false` when none is recorded.
+   * @param {Constructor} model Constructor to inspect.
+   * @returns {boolean|DecorationState} Recorded decoration state or `false` when undecorated.
+   */
   private static isDecorated(model: Constructor): boolean | DecorationState {
     const resolvedModel = this.constr(model);
     const meta = this.innerGet(
@@ -421,31 +372,17 @@ export class Metadata {
    * @return {any} Stored metadata object or value for the provided key, or `undefined` when absent.
    */
   private static innerGet(symbol: symbol, key?: string | symbol) {
-    if (!this._metadata[symbol]) return undefined;
-    if (!key) return this._metadata[symbol];
-    if (typeof key === "string")
-      return getValueBySplitter(this._metadata[symbol], key, this.splitter);
-    return this._metadata[symbol][key];
+    return innerGetValue(this._metadata, symbol, key, this.splitter);
   }
 
   /**
-   * @description Builds the inheritance chain for a constructor, ordered from base to most-specific class.
-   * @summary Walks the prototype chain starting from the provided constructor until reaching Function/Object and returns the collected constructors.
+   * @description Builds the canonical inheritance chain for a constructor, ordered from base to most-specific class.
+   * @summary Walks the constructor prototype chain while resolving each constructor through its canonical `__original` alias and returns the collected canonical constructors in base-to-leaf order.
    * @param {Constructor} model Constructor whose chain should be collected.
    * @return {Constructor[]} Array of constructors ordered from base to leaf.
    */
   private static collectConstructorChain(model: Constructor): Constructor[] {
-    const chain: Constructor[] = [];
-    let current: any = model;
-
-    while (typeof current === "function" && current !== Function) {
-      chain.push(current as Constructor);
-      const parent = Object.getPrototypeOf(current);
-      if (!parent || parent === Function || parent === Object) break;
-      current = parent;
-    }
-
-    return chain.reverse();
+    return collectChain(model);
   }
 
   /**
@@ -455,39 +392,17 @@ export class Metadata {
    * @return {any} Aggregated metadata value respecting inheritance precedence.
    */
   private static mergeMetadataChain(values: any[]) {
-    let acc: any = undefined;
-
-    for (const value of values) {
-      if (acc === undefined) {
-        acc = this.cloneMetadataValue(value);
-        continue;
-      }
-
-      if (this.isPlainObject(acc) && this.isPlainObject(value)) {
-        acc = this.mergePlainObjects(
-          acc as Record<string, any>,
-          value as Record<string, any>
-        );
-        continue;
-      }
-
-      acc = this.cloneMetadataValue(value);
-    }
-
-    return acc;
+    return mergeChain(values);
   }
 
   /**
-   * @description Produces a deep clone of a metadata value when necessary.
-   * @summary Arrays are shallow-cloned, plain objects are deep-cloned, and primitive/function values are returned as-is.
+   * @description Produces a defensive copy of a metadata value using the public metadata read contract.
+   * @summary Arrays are shallow-cloned, plain objects are deep-cloned, and all other values retain their identity.
    * @param {any} value Metadata value to clone.
-   * @return {any} Cloned metadata value preventing mutation of the backing store.
+   * @returns {any} Cloned metadata value preventing mutation of the backing store.
    */
   private static cloneMetadataValue(value: any) {
-    if (Array.isArray(value)) return [...value];
-    if (this.isPlainObject(value))
-      return this.mergePlainObjects({}, value as Record<string, any>);
-    return value;
+    return cloneValue(value);
   }
 
   /**
@@ -501,64 +416,30 @@ export class Metadata {
     target: Record<string, any>,
     source: Record<string, any>
   ): Record<string, any> {
-    const result: Record<string, any> = { ...target };
-
-    for (const key of Object.keys(source)) {
-      const sourceValue = source[key];
-      const targetValue = result[key];
-
-      if (this.isPlainObject(sourceValue)) {
-        result[key] = this.isPlainObject(targetValue)
-          ? this.mergePlainObjects(
-              targetValue as Record<string, any>,
-              sourceValue as Record<string, any>
-            )
-          : this.mergePlainObjects({}, sourceValue as Record<string, any>);
-        continue;
-      }
-
-      if (Array.isArray(sourceValue)) {
-        result[key] = [...sourceValue];
-        continue;
-      }
-
-      result[key] = sourceValue;
-    }
-
-    return result;
+    return mergeObjects(target, source);
   }
 
   /**
    * @description Checks if a value is a plain object suitable for deep merging.
-   * @summary Ensures arrays and null are excluded while accepting objects created via literal/class syntax.
+   * @summary Ensures arrays, null, and class instances are excluded while accepting objects created via literal or null-prototype syntax.
    * @param {any} value Value to inspect.
-   * @return {boolean} True when the value is a plain object.
+   * @returns {boolean} True when the value is a plain object.
    */
   private static isPlainObject(value: any): value is Record<string, any> {
-    if (value === null || typeof value !== "object" || Array.isArray(value))
-      return false;
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
+    return isPlainMetadataObject(value);
   }
 
   /**
    * @description Writes metadata under a symbol key.
-   * @summary Internal helper that ensures the metadata bucket exists for the provided symbol and persists the given value, drilling into nested structures when the key is a string path.
+   * @summary Invalidates derived lookups, then ensures the metadata bucket exists for the provided symbol and persists the given value, drilling into nested structures when the key is a string path.
    * @param {symbol} symbol Symbol representing the metadata bucket.
    * @param {string|symbol} key Nested key path or direct symbol under which to store the metadata value.
    * @param {any} value Value persisted in the metadata store.
-   * @return {void}
+   * @returns {void}
    */
   private static innerSet(symbol: symbol, key: string | symbol, value: any) {
-    if (!this._metadata[symbol]) this._metadata[symbol] = {} as any;
-    if (typeof key === "string")
-      return setValueBySplitter(
-        this._metadata[symbol],
-        key,
-        value,
-        this.splitter
-      );
-    this._metadata[symbol][key] = value;
+    this.invalidate();
+    innerSetValue(this._metadata, symbol, key, value, this.splitter);
   }
 
   /**
@@ -578,30 +459,20 @@ export class Metadata {
         writable: false,
         value: value,
       });
+      this.invalidate();
       return;
     }
     if (typeof model !== "string") model = this.constr(model) || model;
     const symbol =
       typeof model === "string" ? Symbol.for(model) : this.Symbol(model);
     if (typeof key === "string") {
-      const propPrefix = `${DecorationKeys.PROPERTIES}${this.splitter}`;
-      if (key.startsWith(propPrefix)) {
-        const prop = key.slice(propPrefix.length);
-        if (prop.length) {
-          const set = this._propertiesIndex[symbol] || new Set<string>();
-          set.add(prop);
-          this._propertiesIndex[symbol] = set;
-        }
-      } else if (
-        key === DecorationKeys.PROPERTIES &&
-        this.isPlainObject(value)
-      ) {
-        const set = this._propertiesIndex[symbol] || new Set<string>();
-        Object.keys(value as Record<string, any>).forEach((prop) => {
-          set.add(prop);
-        });
-        if (set.size) this._propertiesIndex[symbol] = set;
-      }
+      recordPropertyKeys(
+        this._propertiesIndex,
+        symbol,
+        key,
+        value,
+        this.splitter
+      );
     }
     this.innerSet(symbol, key, value);
     if (
@@ -654,6 +525,24 @@ export class Metadata {
    */
   static key(...strs: string[]) {
     return strs.join(this.splitter);
+  }
+
+  /**
+   * @description Provides a reflection host view of this class.
+   * @summary Casts the facade to {@link ReflectionHost} for reflection helper delegation.
+   * @returns {ReflectionHost} Host view exposing metadata reflection primitives.
+   */
+  private static reflectionHost(): ReflectionHost {
+    return this as unknown as ReflectionHost;
+  }
+
+  /**
+   * @description Provides a resolution host view of this class.
+   * @summary Casts the facade to {@link ResolutionHost} for metadata resolution helper delegation.
+   * @returns {ResolutionHost} Host view exposing resolution and cache primitives.
+   */
+  private static resolutionHost(): ResolutionHost {
+    return this as unknown as ResolutionHost;
   }
 }
 

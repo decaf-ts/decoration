@@ -32,120 +32,173 @@ The decoration module provides a small, composable system for building and apply
 
 Documentation available [here](https://decaf-ts.github.io/decoration/)
 
-Minimal size: 5.6 KB kb gzipped
+Minimal size: 102.6 KB kb gzipped
 
 
 # Description
 
-@decaf-ts/decoration provides two complementary capabilities:
+@decaf-ts/decoration provides three complementary capabilities:
 
-- A small, builder-style API (Decoration) to define and apply decorators that can vary by "flavour" (for example, different frameworks or environments) while keeping a stable key-based API.
-- A centralized runtime Metadata store (Metadata) for reading and writing structured information about classes and their members, using reflect-metadata for design-time type hints.
+- A small, builder-style API (`Decoration`) to define and apply decorators that can vary by "flavour" (for example, different frameworks or environments) while keeping a stable key-based API.
+- A centralized runtime `Metadata` store for reading and writing structured information about classes and their members, using `reflect-metadata` for design-time type hints.
+- A Phase 1 extension registry for declaratively registering and explicitly installing static or prototype extensions on target surfaces.
 
-This module aims to standardize how decorators are composed, discovered, and executed across contexts, and how metadata is stored and queried during runtime.
+This module standardizes how decorators are composed, discovered, and executed across contexts, and how metadata is stored and queried at runtime.
 
-Main building blocks
+## Main building blocks
 
-- Decoration (builder and registry)
-  - You create a decoration pipeline for a key (for("component"), for example).
-  - For the default flavour ("decaf"), you define the base decorators with define(...).
-  - For other flavours (e.g., "vue", "nest"), you can either override the base decorators (define for that flavour) or extend them with extras (extend(...)).
-  - At runtime, a global flavour resolver (setFlavourResolver) decides which flavour to apply to a given target. If that flavour has overrides, they are used; otherwise, the default base decorators are applied. Any flavour-specific extras and default extras are appended.
-  - The result of apply() is a decorator function whose name encodes the flavour and key to aid debugging.
+### Decoration (builder and registry)
 
-- Decorator utilities
-  - metadata(key, value): writes arbitrary metadata on a class or member.
-  - prop(): captures the Reflect design:type for a property and records it in Metadata under properties.<prop>.
-  - apply(...decorators): composes multiple decorators of different kinds and applies them in sequence.
-  - propMetadata(key, value): convenience factory that performs both metadata(key, value) and prop().
-  - description(text): stores a human-friendly description for a class or property under description.class or description.<prop>.
+- You create a decoration pipeline for a key, for example `Decoration.for("component")`.
+- For the default flavour (`"decaf"`), you define the base decorators with `define(...)`.
+- For other flavours (for example `"vue"` or `"nest"`), you can override the base decorators with `define(...)` for that flavour or extend them with `extend(...)`.
+- At runtime, a global flavour resolver installed with `Decoration.setResolver(...)` decides which flavour applies to a target. If that flavour has its own decorators, they are used; otherwise the default base decorators are used.
+- Extras registered with `extend(...)` come from the resolved flavour when that flavour has a registered entry, and from the default flavour otherwise.
+- The result of `apply()` is a decorator function whose name encodes the flavour and key (for example `decaf_mykey_decorator_for`) to aid debugging.
 
-- Metadata store
-  - Static convenience API backed by a singleton instance. It maps each class constructor to a structured metadata object.
-  - Keys are nested (e.g., "properties.name", "description.class") and navigated using a splitter (default ".").
-  - When mirroring is enabled (default), the internal metadata object is also defined on the constructor under a stable, non-enumerable key (DecorationKeys.REFLECT) for quick inspection.
-  - Helper methods:
-    - properties(ctor): list known property names that have recorded type info.
-    - description(ctor, prop?): read description for class or a property.
-    - type(ctor, prop): read the recorded design type for a property.
-    - get/set(ctor, key): low-level access to arbitrary paths.
+### Decorator utilities
 
-Constants and types
+- `metadata(key, value)`: writes arbitrary metadata on a class or member.
+- `metadataArray(key, ...values)`: appends values to a metadata array for a class or member.
+- `prop()`: captures the Reflect `design:type` for a property and records it under `properties.<prop>`.
+- `method()`: captures the Reflect `design:paramtypes` and `design:returntype` for a method.
+- `param()` / `paramMetadata(key, value)`: records parameter types and optional parameter metadata.
+- `apply(...decorators)`: composes multiple decorators of different kinds and applies them in order, threading replacement constructors/descriptors through the chain.
+- `propMetadata(key, value)` / `methodMetadata(key, value)`: convenience factories combining `metadata(...)` with `prop()` / `method()`.
+- `description(text)`: stores a human-friendly description for a class or property under `description.class` or `description.<prop>`.
+- `uses(flavour)`: binds a class to a flavour so flavour-aware decorators can resolve it.
 
-- DefaultFlavour: the default flavour identifier ("decaf").
-- ObjectKeySplitter: delimiter for nested metadata keys (".").
-- DecorationKeys: well-known metadata keys (REFLECT, PROPERTIES, CLASS, DESCRIPTION, design:type, etc.).
-- DefaultMetadata: the default metadata shape used as a base.
-- BasicMetadata / Constructor: utility types that describe metadata structure and a class constructor signature.
+### Constructor statics (`inheritConstructorStatics`)
 
-Design highlights
+- `inheritConstructorStatics(target, source)` copies `source`'s own static members (and those of its constructor-prototype ancestors, stopping before `Function`/`Object`) onto the wrapper constructor `target` used by class decorators, and returns `target`. It does not link `target`'s constructor prototype chain to `source`.
+- For each constructor in that chain it copies every own key from `Reflect.ownKeys(...)` with the original property descriptor, preserving symbols, getters/setters, and non-enumerable members. It skips keys `target` already owns, duplicate keys already copied from a more derived constructor, and reserved keys `length`, `name`, `prototype`, `arguments`, `caller`, `DecorationKeys.CONSTRUCTOR` (`__original`), and `DecorationKeys.REFLECT` (`__decaf`).
+- `__original` and `__decaf` are metadata-owned non-configurable properties that each wrapper must define on itself; copying the source descriptor would make the second metadata write throw.
+- Copied static methods are the same function objects, but `this` at call time is the wrapper constructor, not the original class. Static reads and writes act on the wrapper's copied own statics and are visible through the exported decorated class. `@model` already behaved this way; the helper makes own static state consistent across decorated classes.
+- Private static fields are outside the copy semantics: a copied static method that evaluates `this.#privateStatic` throws because the wrapper lacks the original class's private brand. Reference the declaring class explicitly in such methods.
 
-- Composable and flavour-aware: The Decoration builder allows different environments or frameworks to contribute distinct decorator behavior under the same semantic key. This is useful when building adapters (e.g., Angular vs React components) without changing user code imports.
-- Predictable application order: Default decorators are applied first (or a flavour-specific override is used), followed by extras. Extras can come from the default flavour and/or the resolved flavour.
-- Introspectable metadata: The Metadata store makes it straightforward to record and query runtime facts about models, properties, and behavior. This is especially helpful for ORMs, serializers, validators, and UI bindings.
+### Extension registry (Phase 1)
+
+- `registerExtensionPack(pack)` validates and registers an `ExtensionPack` (`name`, optional `statics` / `prototype` maps by `ExtensionTarget`, optional `onConflict`). Registration is metadata-only: it does not mutate classes at import time.
+- `ExtensionTarget` names the supported surfaces: `"Model"`, `"Metadata"`, `"Injectables"`, `"Adapter"`, and `"Context"`. Bind runtime targets with `registerExtensionTarget(target, value)` or pass a `targets` mapping to `install(...)`.
+- `registration.install(targets?)` installs the pack's static and prototype functions through `defineExtension(...)`, returns an `ExtensionInstallation` with `keys` and `dispose()`, and is idempotent for the same resolved target set.
+- `dispose()` is safe to call more than once: disposing an installation restores the previous definition or the target's original property descriptor/absence; calling the registration handle or `registration.dispose()` also removes the pack from the registry.
+- `resolveExtension(...)` looks up registered extension functions; `defineExtension(target, kind, key, fn, options?)` is the low-level primitive for installing one function directly.
+- Conflicts throw `ExtensionConflictError` (code `409`) under the default `"reject"` policy; `"override"` keeps the previous definition reachable so disposal can restore it. Invalid extension/pack input throws `ExtensionError` (`400`), and missing/invalid targets or use after disposal throw `ExtensionError`.
+- Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and other `Object.prototype` member names) are rejected with `ExtensionError` (`400`) regardless of `onConflict` during pack validation, direct installation, and target registration. Re-installing the same function under the same `owner` is idempotent; a different `owner` follows the reject/override policy with a distinct entry. Overriding an existing pack name validates the new pack's duplicate slots and conflicts before disposing the prior registration, and target resolution uses a null-prototype lookup record.
+- Phase 1 keeps existing `Decoration` overrides and package `sideEffects` runtime installation in place; classes remain the extension and type surface until Phase 2 (SAA-5410).
+
+### Metadata store
+
+- Static API backed by private static storage (the class is never instantiated). It maps each class constructor to a structured metadata object, with inheritance-aware reads and defensive copies.
+- Keys are nested (for example `properties.name`, `description.class`) and navigated with a splitter (default `"."`).
+- When mirroring is enabled (default), the internal metadata object is also defined on the constructor under the non-enumerable `DecorationKeys.REFLECT` key for quick inspection.
+- Resolved reads are memoized per constructor and key. The cache is invalidated automatically by `Metadata.set`/decorator writes, is resynchronized when the metadata store or splitter changes, and detects constructor renames and prototype-chain changes on the next read; result values are cloned before being returned to callers. `Metadata.invalidate()` is internal (not public API); write through `Metadata.set` rather than mutating the mirrored `__decaf` object directly.
+- Helper methods:
+  - `properties(ctor)`: list known property names that have recorded type info.
+  - `methods(ctor)`: list known method names that have recorded type info.
+  - `description(ctor, prop?)`: read the description for a class or a property.
+  - `type(ctor, prop)`: read the recorded design type for a property.
+  - `params(ctor, method)` / `return(ctor, method)`: read recorded method signature types.
+  - `get` / `set(ctor, key, value)`: low-level access to arbitrary paths.
+
+## Constants and types
+
+- `DefaultFlavour`: the default flavour identifier (`"decaf"`).
+- `ObjectKeySplitter`: delimiter for nested metadata keys (`"."`).
+- `DecorationKeys`: well-known metadata keys (`REFLECT`, `PROPERTIES`, `CLASS`, `DESCRIPTION`, `FLAVOUR`, etc.).
+- `DefaultMetadata`: the default metadata shape used as a base.
+- `ExtensionKind`: `"static"` or `"prototype"`.
+- `ExtensionConflictPolicy`: `"reject"` (default) or `"override"`.
+- `BasicMetadata` / `Constructor`: utility types that describe the metadata structure and a class constructor signature.
+
+## Design highlights
+
+- **Composable and flavour-aware**: the `Decoration` builder lets different environments or frameworks contribute distinct decorator behavior under the same semantic key, useful for adapters (for example Angular vs React components) without changing consumer imports.
+- **Predictable application order**: the resolved base decorators are applied first, followed by the extras for that flavour.
+- **Introspectable metadata**: the `Metadata` store makes it easy to record and query runtime facts about models, properties, and behavior. This is especially useful for ORMs, serializers, validators, and UI bindings.
 
 
 # How to Use
 
-This guide provides examples of how to use the main features of the `@decaf-ts/decoration` library.
+This guide provides examples of the main features of `@decaf-ts/decoration`.
+
+> Decorator examples require TypeScript `experimentalDecorators` and `emitDecoratorMetadata`, plus treating `reflect-metadata` as a side-effectful import (for example `import "reflect-metadata";` in your entry point). `@prop()` and `@method()` rely on emitted design types.
 
 ## Metadata
 
-The `Metadata` class is a centralized store for runtime type information and other metadata.
+The `Metadata` class is a centralized store for runtime type information and arbitrary metadata.
 
 ### Storing and Retrieving Metadata
 
-You can use the `@metadata` decorator or the `Metadata.set()` and `Metadata.get()` methods to store and retrieve metadata for a class or its members.
+You can use the `@metadata` decorator or `Metadata.set()` / `Metadata.get()` directly.
 
 ```typescript
-import { metadata, Metadata } from '@decaf-ts/decoration';
+import { metadata, Metadata } from "@decaf-ts/decoration";
 
-@metadata('my-class-key', 'my-class-value')
+@metadata("my-class-key", "my-class-value")
 class MyClass {
-  @metadata('my-prop-key', 'my-prop-value')
-  myProp: string;
+  @metadata("my-prop-key", "my-prop-value")
+  myProp!: string;
 }
 
-// Retrieve metadata
-const classMetadata = Metadata.get(MyClass, 'my-class-key'); // 'my-class-value'
-const propMetadata = Metadata.get(MyClass, 'my-prop-key'); // 'my-prop-value'
+const classMetadata = Metadata.get(MyClass, "my-class-key"); // "my-class-value"
+const propMetadata = Metadata.get(MyClass, "my-prop-key"); // "my-prop-value"
+
+Metadata.set(MyClass, "description.class", "Example class");
+Metadata.get(MyClass, "description.class"); // "Example class"
 ```
 
 ### Working with Property and Method Types
 
-The `@prop` and `@method` decorators automatically capture design-time type information.
+`@prop()`, `@method()`, and `@param()` capture design-time type information.
 
 ```typescript
-import { prop, method, Metadata } from '@decaf-ts/decoration';
+import { prop, method, param, Metadata } from "@decaf-ts/decoration";
 
 class MyService {
   @prop()
-  myProperty: string;
+  myProperty!: string;
 
   @method()
-  myMethod(param1: number): boolean {
-    // ...
+  myMethod(@param() param1: number): boolean {
+    return param1 > 0;
   }
 }
 
-// Retrieve type information
-const propType = Metadata.type(MyService, 'myProperty'); // String
-const returnType = Metadata.return(MyService, 'myMethod'); // Boolean
-const paramTypes = Metadata.params(MyService, 'myMethod'); // [Number]
+Metadata.type(MyService, "myProperty"); // String
+Metadata.return(MyService, "myMethod"); // Boolean
+Metadata.params(MyService, "myMethod"); // [Number]
+```
+
+### Descriptions
+
+`@description(...)` stores a description for the class or one of its properties. `Metadata.description(ctor)` reads the class description and `Metadata.description(ctor, prop)` reads a property description.
+
+```typescript
+import { description, Metadata } from "@decaf-ts/decoration";
+
+@description("A user model")
+class User {
+  @description("Display name")
+  name!: string;
+}
+
+Metadata.description(User); // "A user model"
+Metadata.description(User, "name"); // "Display name"
 ```
 
 ## Decoration
 
-The `Decoration` class allows you to create and manage decorators with different "flavours".
+The `Decoration` class creates and manages flavour-aware decorators.
 
 ### Creating a Simple Decorator
 
 ```typescript
-import { Decoration } from '@decaf-ts/decoration';
+import { Decoration } from "@decaf-ts/decoration";
 
-const myDecorator = Decoration.for('my-decorator')
+const myDecorator = Decoration.for("my-decorator")
   .define((target: any) => {
-    console.log('My decorator was applied to', target.name);
+    console.log("My decorator was applied to", target.name);
   })
   .apply();
 
@@ -155,53 +208,64 @@ class MyDecoratedClass {}
 
 ### Creating a Flavoured Decorator
 
-You can create different versions of a decorator for different "flavours".
+Use `Decoration.flavouredAs("vue")` to register decorators for a specific flavour, and `Decoration.setResolver(...)` to choose the flavour for a target.
 
 ```typescript
-import { Decoration, DefaultFlavour } from '@decaf-ts/decoration';
+import { Decoration } from "@decaf-ts/decoration";
 
-// Define the default decorator
-const defaultDecorator = Decoration.for('my-flavoured-decorator')
+const defaultDecorator = Decoration.for("my-flavoured-decorator")
   .define((target: any) => {
-    console.log('Default decorator applied to', target.name);
+    console.log("Default decorator applied to", target.name);
   })
   .apply();
 
-// Define a decorator for the 'vue' flavour
-const vueDecorator = Decoration.flavouredAs('vue')
-  .for('my-flavoured-decorator')
+Decoration.flavouredAs("vue")
+  .for("my-flavoured-decorator")
   .define((target: any) => {
-    console.log('Vue decorator applied to', target.name);
+    console.log("Vue decorator applied to", target.name);
   })
   .apply();
 
-// Use the default decorator
 @defaultDecorator
 class MyDefaultClass {}
 
-// Use the 'vue' decorator by setting the flavour
-Decoration.setResolver(() => 'vue');
+// Resolve the "vue" flavour for subsequently decorated targets
+Decoration.setResolver(() => "vue");
 
 @defaultDecorator
 class MyVueClass {}
 ```
 
-### Extending Decorators
-
-You can extend an existing decorator with additional functionality.
+To replace a base decorator for one flavour, use the `{ decorator, args }` object form with `define(...)`. There is no `override(...)` builder method.
 
 ```typescript
-import { Decoration } from '@decaf-ts/decoration';
+Decoration.flavouredAs("drizzle")
+  .for("validation.date")
+  .define({
+    decorator: (format: string) => (target: any, key?: string) => {
+      console.log(format, target, key);
+    },
+    args: ["yyyy-MM-dd"],
+  })
+  .apply();
+```
 
-const baseDecorator = Decoration.for('my-extended-decorator')
-  .define((target: any) => {
-    console.log('Base decorator applied');
+### Extending Decorators
+
+`extend(...)` adds extra decorators that run after the key's base decorators.
+
+```typescript
+import { Decoration } from "@decaf-ts/decoration";
+
+Decoration.for("my-extended-decorator")
+  .define(() => {
+    console.log("Base decorator applied");
   })
   .apply();
 
-const extendedDecorator = Decoration.for('my-extended-decorator')
-  .extend((target: any) => {
-    console.log('Extended decorator applied');
+const extendedDecorator = Decoration.for("my-extended-decorator")
+  .extend(() => {
+    console.log("Extended decorator applied");
   })
   .apply();
 
@@ -212,17 +276,134 @@ class MyExtendedClass {}
 // Extended decorator applied
 ```
 
+## Inheriting Constructor Statics
+
+`inheritConstructorStatics(target, source)` lets a class-decorator wrapper keep
+the decorated class's static API. It copies `source`'s own static descriptors
+(and those of its constructor-prototype ancestors) onto `target` without
+linking `target`'s constructor prototype chain:
+
+```typescript
+import { inheritConstructorStatics } from "@decaf-ts/decoration";
+
+class Counter {
+  static count = 0;
+  static next() {
+    return ++Counter.count;
+  }
+}
+
+function wrap(original: any) {
+  const Wrapped: any = function (...args: any[]) {
+    return new original(...args);
+  };
+  Wrapped.prototype = original.prototype;
+  inheritConstructorStatics(Wrapped, original);
+  Object.defineProperty(Wrapped, "name", {
+    writable: false,
+    enumerable: true,
+    configurable: true,
+    value: original.name,
+  });
+  return Wrapped;
+}
+
+const WrappedCounter = wrap(Counter);
+WrappedCounter.next(); // 1
+```
+
+- Reserved keys (`length`, `name`, `prototype`, `arguments`, `caller`,
+  `__original`, `__decaf`) and keys already owned by `target` are not copied.
+- `this` inside a copied static method is the wrapper constructor. Reference
+  the declaring class explicitly when a static method uses private static
+  fields (`this.#privateStatic` throws on the wrapper).
+
+## Extension Registry
+
+The Phase 1 extension registry lets a module or library describe static and
+prototype extensions as a declarative pack, then install them explicitly on a
+target surface. Registering a pack only stores metadata; nothing is attached
+until `install()` runs. Existing `Decoration` overrides and package
+`sideEffects` remain active until Phase 2 (SAA-5410).
+
+```typescript
+import {
+  Metadata,
+  registerExtensionPack,
+  registerExtensionTarget,
+  resolveExtension,
+} from "@decaf-ts/decoration";
+
+class MyModelSurface {}
+
+registerExtensionTarget("Model", MyModelSurface);
+registerExtensionTarget("Metadata", Metadata);
+
+const registration = registerExtensionPack({
+  name: "@example/my-extensions",
+  statics: {
+    Model: {
+      describeModel: () => "extension",
+    },
+  },
+  prototype: {
+    Metadata: {
+      extensionTag: function () {
+        return "ext";
+      },
+    },
+  },
+});
+
+const installation = registration.install();
+console.log(installation.keys);
+console.log(resolveExtension("Model", "static", "describeModel"));
+
+installation.dispose();
+registration.dispose();
+```
+
+- Pass `targets` to `install({ Model: target })` to override registered targets
+  for that installation. Target values must be objects or constructors; a
+  missing target throws `ExtensionError`.
+- The default `onConflict: "reject"` throws `ExtensionConflictError` (code
+  `409`) when a key or pack name is already defined. With
+  `onConflict: "override"`, the new definition is installed and the previous
+  one (or original holder descriptor) is restored by `dispose()`. Pack
+  definitions are compared by identity when registering the same name again.
+- Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and
+  other `Object.prototype` member names) throw `ExtensionError` (code `400`)
+  regardless of `onConflict` during pack validation, `defineExtension`, and
+  `registerExtensionTarget`.
+- Re-installing the same function through `defineExtension` is idempotent only
+  when the `owner` also matches; a different owner follows the reject/override
+  policy with a distinct entry. Re-registering a different pack under an
+  existing name with `onConflict: "override"` validates duplicate slots and
+  conflicts before disposing the previous registration, and target resolution
+  uses a null-prototype record.
+- `resolveExtension(target, kind, key)` accepts either a registered target name
+  (`ExtensionTarget`) and looks up pack metadata, or a target object/constructor
+  and looks up the active installed definition; both return the function or
+  `undefined`.
+- `defineExtension(target, kind, key, fn, options?)` is the low-level primitive
+  behind pack installation and returns a disposer.
+
 ## Utility Decorators
 
 ### `@apply`
 
-The `@apply` decorator allows you to apply multiple decorators to a single target.
+`@apply(...decorators)` applies multiple decorators to a single target in order and threads replacement constructors or descriptors through the chain.
 
 ```typescript
-import { apply } from '@decaf-ts/decoration';
+import { apply } from "@decaf-ts/decoration";
 
-const decorator1 = (target: any) => { console.log('Decorator 1'); };
-const decorator2 = (target: any) => { console.log('Decorator 2'); };
+const decorator1: ClassDecorator = (target) => {
+  console.log("Decorator 1");
+};
+
+const decorator2: ClassDecorator = (target) => {
+  console.log("Decorator 2");
+};
 
 @apply(decorator1, decorator2)
 class MyMultipliedClass {}
@@ -230,23 +411,45 @@ class MyMultipliedClass {}
 
 ### `@propMetadata` and `@methodMetadata`
 
-These decorators are shortcuts for applying metadata and capturing type information at the same time.
+These helpers combine arbitrary metadata with type capture.
 
 ```typescript
-import { propMetadata, methodMetadata, Metadata } from '@decaf-ts/decoration';
+import { propMetadata, methodMetadata, Metadata } from "@decaf-ts/decoration";
 
 class MyMetaClass {
-  @propMetadata('my-key', 'my-value')
-  myProp: string;
+  @propMetadata("my-key", "my-value")
+  myProp!: string;
 
-  @methodMetadata('my-method-key', 'my-method-value')
-  myMethod() {}
+  @methodMetadata("my-method-key", "my-method-value")
+  myMethod(): void {}
 }
 
-const propMeta = Metadata.get(MyMetaClass, 'my-key'); // 'my-value'
-const propType = Metadata.type(MyMetaClass, 'myProp'); // String
-const methodMeta = Metadata.get(MyMetaClass, 'my-method-key'); // 'my-method-value'
+Metadata.get(MyMetaClass, "my-key"); // "my-value"
+Metadata.type(MyMetaClass, "myProp"); // String
+Metadata.get(MyMetaClass, "my-method-key"); // "my-method-value"
 ```
+
+### `@uses`
+
+`@uses(flavour)` assigns a flavour to a class so flavour-aware decorators resolve against it.
+
+```typescript
+import { uses } from "@decaf-ts/decoration";
+
+@uses("ram")
+class RamOnlyService {}
+```
+
+## FAQ / Known Issues
+
+- **`Decoration.setFlavourResolver is not a function`**: the setter is `Decoration.setResolver(resolver)`. It accepts a `(target) => string` function.
+- **`Decoration.override` does not exist**: `define(...)` replaces the base decorator set registered for a key in that flavour. Use `extend(...)` to add decorators on top of the base set.
+- **`Metadata.type(ctor, prop)` returns `undefined`**: `@prop()` needs emitted design metadata. Enable `emitDecoratorMetadata` and `experimentalDecorators` in `tsconfig.json` and import `reflect-metadata` once at runtime. You can also write a type explicitly with `Metadata.set(ctor, "properties.name", String)`.
+- **Property metadata is not visible under `properties.<prop>`**: `@metadata("key", value)` stores the value under the exact key you passed on the owning class. Only `@prop()` and `@propMetadata()` populate `properties.<prop>`.
+- **Metadata reads cross the class hierarchy and are cached**: `Metadata.get(Child, key)` merges inherited metadata and caches the resolved value per constructor. Writes through `Metadata.set`/decorators, constructor renames, prototype-chain changes, and store/splitter replacements invalidate or refresh the cache automatically. Do not mutate the mirrored `__decaf` object directly — write through `Metadata.set` so the cache is invalidated. `Metadata.invalidate()` is an internal method, not public API.
+- **`@param()` throws "Missing parameter types"**: parameter capture requires emitted `design:paramtypes` and `reflect-metadata`, and the decorator must be applied to a method parameter.
+- **`Metadata.set(key, value)` does not exist**: use `Metadata.set(ctorOrId, key, value)`. `Metadata.get` and `Metadata.set` accept a constructor or a string identifier.
+- **Why is my flavour ignored?** Make sure the flavour package module is imported for its side effect, and install a resolver that returns that flavour for the target (or use `@uses(flavour)` on the class).
 
 
 ### Related
@@ -273,11 +476,11 @@ If you have bug reports, questions or suggestions please [create a new issue](ht
 
 ## Contributing
 
-I am grateful for any contributions made to this project. Please read [this](./workdocs/98-Contributing.md) to get started.
+I am grateful for any contributions made to this project. Please read [this](./workdocs/tutorials/Contributing.md) to get started.
 
 ## Supporting
 
-The first and easiest way you can support it is by [Contributing](./workdocs/98-Contributing.md). Even just finding a typo in the documentation is important.
+The first and easiest way you can support it is by [Contributing](./workdocs/tutorials/Contributing.md). Even just finding a typo in the documentation is important.
 
 Financial support is always welcome and helps keep both me and the project alive and healthy.
 

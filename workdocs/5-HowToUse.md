@@ -156,6 +156,118 @@ class MyExtendedClass {}
 // Extended decorator applied
 ```
 
+## Inheriting Constructor Statics
+
+`inheritConstructorStatics(target, source)` lets a class-decorator wrapper keep
+the decorated class's static API. It copies `source`'s own static descriptors
+(and those of its constructor-prototype ancestors) onto `target` without
+linking `target`'s constructor prototype chain:
+
+```typescript
+import { inheritConstructorStatics } from "@decaf-ts/decoration";
+
+class Counter {
+  static count = 0;
+  static next() {
+    return ++Counter.count;
+  }
+}
+
+function wrap(original: any) {
+  const Wrapped: any = function (...args: any[]) {
+    return new original(...args);
+  };
+  Wrapped.prototype = original.prototype;
+  inheritConstructorStatics(Wrapped, original);
+  Object.defineProperty(Wrapped, "name", {
+    writable: false,
+    enumerable: true,
+    configurable: true,
+    value: original.name,
+  });
+  return Wrapped;
+}
+
+const WrappedCounter = wrap(Counter);
+WrappedCounter.next(); // 1
+```
+
+- Reserved keys (`length`, `name`, `prototype`, `arguments`, `caller`,
+  `__original`, `__decaf`) and keys already owned by `target` are not copied.
+- `this` inside a copied static method is the wrapper constructor. Reference
+  the declaring class explicitly when a static method uses private static
+  fields (`this.#privateStatic` throws on the wrapper).
+
+## Extension Registry
+
+The Phase 1 extension registry lets a module or library describe static and
+prototype extensions as a declarative pack, then install them explicitly on a
+target surface. Registering a pack only stores metadata; nothing is attached
+until `install()` runs. Existing `Decoration` overrides and package
+`sideEffects` remain active until Phase 2 (SAA-5410).
+
+```typescript
+import {
+  Metadata,
+  registerExtensionPack,
+  registerExtensionTarget,
+  resolveExtension,
+} from "@decaf-ts/decoration";
+
+class MyModelSurface {}
+
+registerExtensionTarget("Model", MyModelSurface);
+registerExtensionTarget("Metadata", Metadata);
+
+const registration = registerExtensionPack({
+  name: "@example/my-extensions",
+  statics: {
+    Model: {
+      describeModel: () => "extension",
+    },
+  },
+  prototype: {
+    Metadata: {
+      extensionTag: function () {
+        return "ext";
+      },
+    },
+  },
+});
+
+const installation = registration.install();
+console.log(installation.keys);
+console.log(resolveExtension("Model", "static", "describeModel"));
+
+installation.dispose();
+registration.dispose();
+```
+
+- Pass `targets` to `install({ Model: target })` to override registered targets
+  for that installation. Target values must be objects or constructors; a
+  missing target throws `ExtensionError`.
+- The default `onConflict: "reject"` throws `ExtensionConflictError` (code
+  `409`) when a key or pack name is already defined. With
+  `onConflict: "override"`, the new definition is installed and the previous
+  one (or original holder descriptor) is restored by `dispose()`. Pack
+  definitions are compared by identity when registering the same name again.
+- Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and
+  other `Object.prototype` member names) throw `ExtensionError` (code `400`)
+  regardless of `onConflict` during pack validation, `defineExtension`, and
+  `registerExtensionTarget`.
+- Re-installing the same function through `defineExtension` is idempotent only
+  when the `owner` also matches; a different owner follows the reject/override
+  policy with a distinct entry. Re-registering a different pack under an
+  existing name with `onConflict: "override"` validates duplicate slots and
+  conflicts before disposing the previous registration, and target resolution
+  uses a null-prototype record.
+- `resolveExtension(target, kind, key)` accepts either a registered target name
+  (`ExtensionTarget`) and looks up pack metadata, or a target object/constructor
+  and looks up the active installed definition; both return the function or
+  `undefined`.
+- `defineExtension(target, kind, key, fn, options?)` is the low-level primitive
+  behind pack installation and returns a disposer.
+
 ## Utility Decorators
 
 ### `@apply`
@@ -214,7 +326,7 @@ class RamOnlyService {}
 - **`Decoration.override` does not exist**: `define(...)` replaces the base decorator set registered for a key in that flavour. Use `extend(...)` to add decorators on top of the base set.
 - **`Metadata.type(ctor, prop)` returns `undefined`**: `@prop()` needs emitted design metadata. Enable `emitDecoratorMetadata` and `experimentalDecorators` in `tsconfig.json` and import `reflect-metadata` once at runtime. You can also write a type explicitly with `Metadata.set(ctor, "properties.name", String)`.
 - **Property metadata is not visible under `properties.<prop>`**: `@metadata("key", value)` stores the value under the exact key you passed on the owning class. Only `@prop()` and `@propMetadata()` populate `properties.<prop>`.
-- **Metadata reads cross the class hierarchy**: `Metadata.get(Child, key)` merges inherited metadata. If you mutate mirrored metadata or prototypes directly outside decorators, call `Metadata.invalidate()` so cached resolved metadata is rebuilt.
+- **Metadata reads cross the class hierarchy and are cached**: `Metadata.get(Child, key)` merges inherited metadata and caches the resolved value per constructor. Writes through `Metadata.set`/decorators, constructor renames, prototype-chain changes, and store/splitter replacements invalidate or refresh the cache automatically. Do not mutate the mirrored `__decaf` object directly — write through `Metadata.set` so the cache is invalidated. `Metadata.invalidate()` is an internal method, not public API.
 - **`@param()` throws "Missing parameter types"**: parameter capture requires emitted `design:paramtypes` and `reflect-metadata`, and the decorator must be applied to a method parameter.
 - **`Metadata.set(key, value)` does not exist**: use `Metadata.set(ctorOrId, key, value)`. `Metadata.get` and `Metadata.set` accept a constructor or a string identifier.
 - **Why is my flavour ignored?** Make sure the flavour package module is imported for its side effect, and install a resolver that returns that flavour for the target (or use `@uses(flavour)` on the class).

@@ -1,9 +1,10 @@
 # Description
 
-@decaf-ts/decoration provides two complementary capabilities:
+@decaf-ts/decoration provides three complementary capabilities:
 
 - A small, builder-style API (`Decoration`) to define and apply decorators that can vary by "flavour" (for example, different frameworks or environments) while keeping a stable key-based API.
 - A centralized runtime `Metadata` store for reading and writing structured information about classes and their members, using `reflect-metadata` for design-time type hints.
+- A Phase 1 extension registry for declaratively registering and explicitly installing static or prototype extensions on target surfaces.
 
 This module standardizes how decorators are composed, discovered, and executed across contexts, and how metadata is stored and queried at runtime.
 
@@ -30,11 +31,31 @@ This module standardizes how decorators are composed, discovered, and executed a
 - `description(text)`: stores a human-friendly description for a class or property under `description.class` or `description.<prop>`.
 - `uses(flavour)`: binds a class to a flavour so flavour-aware decorators can resolve it.
 
+### Constructor statics (`inheritConstructorStatics`)
+
+- `inheritConstructorStatics(target, source)` copies `source`'s own static members (and those of its constructor-prototype ancestors, stopping before `Function`/`Object`) onto the wrapper constructor `target` used by class decorators, and returns `target`. It does not link `target`'s constructor prototype chain to `source`.
+- For each constructor in that chain it copies every own key from `Reflect.ownKeys(...)` with the original property descriptor, preserving symbols, getters/setters, and non-enumerable members. It skips keys `target` already owns, duplicate keys already copied from a more derived constructor, and reserved keys `length`, `name`, `prototype`, `arguments`, `caller`, `DecorationKeys.CONSTRUCTOR` (`__original`), and `DecorationKeys.REFLECT` (`__decaf`).
+- `__original` and `__decaf` are metadata-owned non-configurable properties that each wrapper must define on itself; copying the source descriptor would make the second metadata write throw.
+- Copied static methods are the same function objects, but `this` at call time is the wrapper constructor, not the original class. Static reads and writes act on the wrapper's copied own statics and are visible through the exported decorated class. `@model` already behaved this way; the helper makes own static state consistent across decorated classes.
+- Private static fields are outside the copy semantics: a copied static method that evaluates `this.#privateStatic` throws because the wrapper lacks the original class's private brand. Reference the declaring class explicitly in such methods.
+
+### Extension registry (Phase 1)
+
+- `registerExtensionPack(pack)` validates and registers an `ExtensionPack` (`name`, optional `statics` / `prototype` maps by `ExtensionTarget`, optional `onConflict`). Registration is metadata-only: it does not mutate classes at import time.
+- `ExtensionTarget` names the supported surfaces: `"Model"`, `"Metadata"`, `"Injectables"`, `"Adapter"`, and `"Context"`. Bind runtime targets with `registerExtensionTarget(target, value)` or pass a `targets` mapping to `install(...)`.
+- `registration.install(targets?)` installs the pack's static and prototype functions through `defineExtension(...)`, returns an `ExtensionInstallation` with `keys` and `dispose()`, and is idempotent for the same resolved target set.
+- `dispose()` is safe to call more than once: disposing an installation restores the previous definition or the target's original property descriptor/absence; calling the registration handle or `registration.dispose()` also removes the pack from the registry.
+- `resolveExtension(...)` looks up registered extension functions; `defineExtension(target, kind, key, fn, options?)` is the low-level primitive for installing one function directly.
+- Conflicts throw `ExtensionConflictError` (code `409`) under the default `"reject"` policy; `"override"` keeps the previous definition reachable so disposal can restore it. Invalid extension/pack input throws `ExtensionError` (`400`), and missing/invalid targets or use after disposal throw `ExtensionError`.
+- Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and other `Object.prototype` member names) are rejected with `ExtensionError` (`400`) regardless of `onConflict` during pack validation, direct installation, and target registration. Re-installing the same function under the same `owner` is idempotent; a different `owner` follows the reject/override policy with a distinct entry. Overriding an existing pack name validates the new pack's duplicate slots and conflicts before disposing the prior registration, and target resolution uses a null-prototype lookup record.
+- Phase 1 keeps existing `Decoration` overrides and package `sideEffects` runtime installation in place; classes remain the extension and type surface until Phase 2 (SAA-5410).
+
 ### Metadata store
 
-- Static convenience API backed by a singleton instance. It maps each class constructor to a structured metadata object, with inheritance-aware reads and defensive copies.
+- Static API backed by private static storage (the class is never instantiated). It maps each class constructor to a structured metadata object, with inheritance-aware reads and defensive copies.
 - Keys are nested (for example `properties.name`, `description.class`) and navigated with a splitter (default `"."`).
 - When mirroring is enabled (default), the internal metadata object is also defined on the constructor under the non-enumerable `DecorationKeys.REFLECT` key for quick inspection.
+- Resolved reads are memoized per constructor and key. The cache is invalidated automatically by `Metadata.set`/decorator writes, is resynchronized when the metadata store or splitter changes, and detects constructor renames and prototype-chain changes on the next read; result values are cloned before being returned to callers. `Metadata.invalidate()` is internal (not public API); write through `Metadata.set` rather than mutating the mirrored `__decaf` object directly.
 - Helper methods:
   - `properties(ctor)`: list known property names that have recorded type info.
   - `methods(ctor)`: list known method names that have recorded type info.
@@ -42,7 +63,6 @@ This module standardizes how decorators are composed, discovered, and executed a
   - `type(ctor, prop)`: read the recorded design type for a property.
   - `params(ctor, method)` / `return(ctor, method)`: read recorded method signature types.
   - `get` / `set(ctor, key, value)`: low-level access to arbitrary paths.
-  - `invalidate()`: increment the metadata revision and clear resolved caches after changing mirrored metadata or constructor prototypes directly.
 
 ## Constants and types
 
@@ -50,6 +70,8 @@ This module standardizes how decorators are composed, discovered, and executed a
 - `ObjectKeySplitter`: delimiter for nested metadata keys (`"."`).
 - `DecorationKeys`: well-known metadata keys (`REFLECT`, `PROPERTIES`, `CLASS`, `DESCRIPTION`, `FLAVOUR`, etc.).
 - `DefaultMetadata`: the default metadata shape used as a base.
+- `ExtensionKind`: `"static"` or `"prototype"`.
+- `ExtensionConflictPolicy`: `"reject"` (default) or `"override"`.
 - `BasicMetadata` / `Constructor`: utility types that describe the metadata structure and a class constructor signature.
 
 ## Design highlights
