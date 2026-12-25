@@ -162,10 +162,10 @@ export interface ReflectionHost {
 
 /**
  * @description Lists known property keys for a model.
- * @summary Reads the metadata entry and returns the names of properties that have recorded type information.
- * @param {ReflectionHost} host Metadata host providing symbol/get access.
+ * @summary Returns the indexed property names when the host has a `_propertiesIndex` entry for the resolved model symbol. An existing entry is authoritative even when its Set is empty, so an explicitly recorded empty index yields an empty array rather than falling back to raw metadata. Only when no index entry exists does it read the raw metadata `properties` bucket and return its own keys, or `undefined` when no metadata or no `properties` bucket exists.
+ * @param {ReflectionHost} host Metadata host providing symbol/get and property index access.
  * @param {Constructor} model Target constructor whose property metadata should be inspected.
- * @returns {string[]|undefined} Array of property names or `undefined` if no metadata exists.
+ * @returns {string[]|undefined} Array of property names (possibly empty when the authoritative index entry is empty), or `undefined` when no index entry exists and no raw property metadata is available.
  * @function listProperties
  * @memberOf module:decoration
  */
@@ -176,7 +176,7 @@ export function listProperties(
   const resolvedModel = host.constr(model);
   const symbol = host.Symbol(resolvedModel);
   const indexed = host._propertiesIndex[symbol];
-  if (indexed && indexed.size) return [...indexed];
+  if (indexed) return [...indexed];
   const meta = host.get(resolvedModel);
   if (!meta || !meta.properties) return undefined;
   return Object.keys(meta.properties);
