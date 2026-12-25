@@ -1,5 +1,6 @@
 import { Constructor } from "./types";
 import { DecorationKeys } from "../constants";
+import { isForbiddenKeySegment } from "./store";
 
 /**
  * @description Weak cache of interned metadata symbols keyed by constructor.
@@ -162,10 +163,10 @@ export interface ReflectionHost {
 
 /**
  * @description Lists known property keys for a model.
- * @summary Returns the indexed property names when the host has a `_propertiesIndex` entry for the resolved model symbol. An existing entry is authoritative even when its Set is empty, so an explicitly recorded empty index yields an empty array rather than falling back to raw metadata. Only when no index entry exists does it read the raw metadata `properties` bucket and return its own keys, or `undefined` when no metadata or no `properties` bucket exists.
+ * @summary Returns the indexed property names when the host has a `_propertiesIndex` entry for the resolved model symbol. An existing entry is authoritative even when its Set is empty, so an explicitly recorded empty index yields an empty array rather than falling back to raw metadata. Only when no index entry exists does it read the raw metadata `properties` bucket and return its own enumerable keys filtered to exclude forbidden keys (`__proto__`, `prototype`, `constructor`), or `undefined` when no metadata or no `properties` bucket exists.
  * @param {ReflectionHost} host Metadata host providing symbol/get and property index access.
  * @param {Constructor} model Target constructor whose property metadata should be inspected.
- * @returns {string[]|undefined} Array of property names (possibly empty when the authoritative index entry is empty), or `undefined` when no index entry exists and no raw property metadata is available.
+ * @returns {string[]|undefined} Array of property names (possibly empty when the authoritative index entry is empty or the raw `properties` bucket only has forbidden keys), or `undefined` when no index entry exists and no raw property metadata is available.
  * @function listProperties
  * @memberOf module:decoration
  */
@@ -179,7 +180,9 @@ export function listProperties(
   if (indexed) return [...indexed];
   const meta = host.get(resolvedModel);
   if (!meta || !meta.properties) return undefined;
-  return Object.keys(meta.properties);
+  return Object.keys(meta.properties).filter(
+    (prop) => !isForbiddenKeySegment(prop)
+  );
 }
 
 /**

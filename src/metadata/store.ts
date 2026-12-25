@@ -73,14 +73,14 @@ function createMetadataContainer(source?: unknown): Record<string, any> {
 
 /**
  * @description Checks whether a metadata path segment targets a prototype-related key.
- * @summary Returns `true` when `key` is one of `__proto__`, `prototype`, or `constructor` (members of {@link FORBIDDEN_KEY_SEGMENTS}), allowing splitter-based accessors and metadata writers to reject unsafe paths before traversal or mutation and container copying to skip forbidden property names.
+ * @summary Returns `true` when `key` is one of `__proto__`, `prototype`, or `constructor` (members of {@link FORBIDDEN_KEY_SEGMENTS}), allowing splitter-based accessors and metadata writers to reject unsafe paths before traversal or mutation and container copying to skip forbidden property names. Exported as an internal helper for sibling modules (such as the raw property-list fallback in `reflection.ts`); it is not part of the public API.
  * @param {string} key Path segment to validate.
  * @returns {boolean} `true` when the segment is forbidden, otherwise `false`.
  * @function isForbiddenKeySegment
  * @private
  * @memberOf module:decoration
  */
-function isForbiddenKeySegment(key: string): boolean {
+export function isForbiddenKeySegment(key: string): boolean {
   return FORBIDDEN_KEY_SEGMENTS.has(key);
 }
 
@@ -110,17 +110,18 @@ function defineMetadataProperty(
 
 /**
  * @description Retrieves a nested value from an object given a path.
- * @summary Splits the path with the configured splitter and drops empty segments, then rejects any path containing a forbidden key segment (`__proto__`, `prototype`, or `constructor`), returning `undefined` as a safe miss. A normalized path with no non-empty segments (such as an empty string or a separator-only string) also returns `undefined`. Otherwise walks the object structure of own properties only and returns the value at the destination, returning `undefined` when any segment is missing, inherited, or nullish.
+ * @summary Splits the path with the configured splitter and drops empty segments, then rejects any path containing a forbidden key segment (`__proto__`, `prototype`, or `constructor`), returning `undefined` as a safe miss. A normalized path with no non-empty segments (such as an empty string or a separator-only string) also returns `undefined`. Otherwise walks the object using own property descriptors only and returns the data-property value at the destination, returning `undefined` when any segment is missing, inherited, an accessor, or nullish.
  *
  * Edge cases and security notes:
  * - Empty path segments are dropped before validation and traversal, matching `setValueBySplitter`. If no non-empty segments remain, the lookup returns `undefined`.
  * - Forbidden segments (`__proto__`, `prototype`, `constructor`) make the whole lookup a safe miss: the function returns `undefined` without traversing the object.
- * - Traversal uses `Object.prototype.hasOwnProperty.call` at every step, so inherited properties on the prototype chain are never returned.
+ * - Traversal calls `Object.getOwnPropertyDescriptor` at every step and accepts only descriptors with an own `value` data property. Inherited properties on the prototype chain are never returned.
+ * - Own accessor properties (getters/setters) are not data descriptors, so getters are never invoked and such a segment yields `undefined`.
  * - A nullish intermediate object also causes an immediate `undefined` return instead of throwing.
  * @param {Record<string, any>} obj Object to traverse for the lookup.
  * @param {string} path Splitter-delimited path to the desired value (e.g., "a.b.c").
  * @param {string} [splitter=ObjectKeySplitter] Delimiter used to separate the path segments.
- * @returns {any|undefined} Value resolved at the given path, or `undefined` when the normalized path is empty, contains a forbidden segment, or any key is missing, inherited, or nullish.
+ * @returns {any|undefined} Value resolved at the given path, or `undefined` when the normalized path is empty, contains a forbidden segment, or any segment is missing, inherited, an accessor, or nullish.
  * @function getValueBySplitter
  * @mermaid
  * sequenceDiagram
@@ -134,12 +135,16 @@ function defineMetadataProperty(
  *     F-->>-C: return undefined
  *   else path allowed
  *     loop for each key
- *       F->>+O: own-property lookup current[key]
- *       alt missing, inherited, or nullish
- *         O-->>-F: undefined
+ *       alt current is nullish
  *         F-->>-C: return undefined
- *       else own value found
- *         O-->>-F: value
+ *       else current defined
+ *         F->>+O: getOwnPropertyDescriptor(current, key)
+ *         O-->>-F: descriptor or undefined (getter never invoked)
+ *         alt no descriptor, inherited only, or accessor (no own value)
+ *           F-->>-C: return undefined
+ *         else own data descriptor found
+ *           F->>F: current = descriptor.value
+ *         end
  *       end
  *     end
  *     F-->>-C: return final value
@@ -156,13 +161,14 @@ export function getValueBySplitter(
   let current = obj;
 
   for (const key of keys) {
+    if (current === null || current === undefined) return undefined;
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
     if (
-      current === null ||
-      current === undefined ||
-      !Object.prototype.hasOwnProperty.call(current, key)
+      !descriptor ||
+      !Object.prototype.hasOwnProperty.call(descriptor, "value")
     )
       return undefined;
-    current = current[key];
+    current = descriptor.value;
   }
 
   return current;
@@ -306,7 +312,7 @@ export function innerSet(
 
 /**
  * @description Records property keys in the property index when a metadata write targets the properties bucket.
- * @summary Parses the key with the same empty-segment-dropping normalization used by metadata readers and writers. Returns without recording when the path has no segments or contains any forbidden segment, matching the whole-write rejection performed by `setValueBySplitter`, and records only paths rooted at `properties`. For a whole-object write to `properties` whose value is a plain object, it records every own key except forbidden property names (`__proto__`, `prototype`, `constructor`) and installs the index entry even when the filtered set is empty. For a nested `properties.*` path, it records the normalized remainder after `properties`, rejoined with the configured splitter.
+ * @summary Parses the key with the same empty-segment-dropping normalization used by metadata readers and writers. Returns without recording when the path has no segments or contains any forbidden segment, matching the whole-write rejection performed by `setValueBySplitter`, and records only paths rooted at `properties`. For a whole-object write to `properties` whose value is any non-null object or function (not only plain objects), it records every own enumerable key except forbidden property names (`__proto__`, `prototype`, `constructor`) and installs the filtered `_propertiesIndex[symbol]` entry even when the filtered set is empty. For a nested `properties.*` path, it records the normalized remainder after `properties`, rejoined with the configured splitter.
  * @param {Record<symbol, Set<string>>} index Property index to update.
  * @param {symbol} symbol Symbol bucket of the target constructor.
  * @param {string|symbol} key Metadata key being written.
@@ -329,7 +335,10 @@ export function recordPropertyKeys(
   if (segments[0] !== DecorationKeys.PROPERTIES) return;
   const set = index[symbol] || new Set<string>();
   if (segments.length === 1) {
-    if (isPlainObject(value)) {
+    if (
+      value !== null &&
+      (typeof value === "object" || typeof value === "function")
+    ) {
       Object.keys(value as Record<string, any>).forEach((prop) => {
         if (!isForbiddenKeySegment(prop)) set.add(prop);
       });
