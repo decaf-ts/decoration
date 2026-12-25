@@ -6,17 +6,20 @@ const RESERVED_STATIC_KEYS = new Set<PropertyKey>([
   "prototype",
   "arguments",
   "caller",
+  "constructor",
   DecorationKeys.CONSTRUCTOR,
   DecorationKeys.REFLECT,
 ]);
 
 /**
  * @description Copies a source constructor's static members onto a wrapper constructor so decorated classes keep their static API.
- * @summary Walks the source constructor's constructor-prototype chain and copies each own static member descriptor onto `target` as an own property, without linking the target's prototype chain to the source. Symbol keys, accessors, and non-enumerable or non-writable descriptors are preserved because each member is defined with its original property descriptor. Reserved function keys (`length`, `name`, `prototype`, `arguments`, `caller`) and metadata-owned keys (`__original`, `__decaf`) are skipped, as are keys the target already owns. Most-derived members take precedence: the first descriptor seen for a key along the chain wins and base duplicates are ignored. Returns the same target constructor.
+ * @summary Walks the source constructor's constructor-prototype chain and copies each own static member descriptor onto `target` as an own property, without linking the target's prototype chain to the source. Symbol keys, accessors, and non-enumerable or non-writable descriptors are preserved because each member is defined with its original property descriptor. Reserved function keys (`length`, `name`, `prototype`, `arguments`, `caller`, `constructor`) and metadata-owned keys (`__original`, `__decaf`) are skipped, as are keys the target already owns. Most-derived members take precedence: the first descriptor seen for a key along the chain wins and base duplicates are ignored. Returns the same target constructor.
  *
  * Edge cases and audit notes:
  * - `__original` and `__decaf` are skipped because they are metadata-owned, non-configurable properties that each wrapper must define on itself; copying the source descriptor would make the second metadata write throw.
- * - The target's prototype is left untouched (it still inherits from `Function.prototype`), so statics are available only as copied own properties and inherited statics are never reached through the constructor prototype chain.
+ * - `constructor` is reserved alongside the other function-property keys so a source's own static `constructor` member is never copied onto the wrapper and cannot shadow the wrapper constructor's identity.
+ * - Statics-copying behavior is unchanged by the reserved `constructor` entry: every other own static member is still copied by descriptor, and copied statics are re-defined with the source descriptor rather than reassigned.
+ * - The target's prototype chain is never re-linked to the source (no prototype-chain re-linking is performed); the target's prototype is left untouched (it still inherits from `Function.prototype`), so statics are available only as copied own properties and inherited statics are never reached through the constructor prototype chain.
  * - Private static fields: copied static methods keep the same function object, but `this` at call time is the wrapper constructor, which lacks the original class's private brand, so `this.#privateStatic` throws. Reference the declaring class explicitly when a static method touches private statics.
  * - `this === Original` assumptions: after wrapping, `this` inside static methods is the wrapper constructor, not the original class. Static reads and writes act on the wrapper's copied own statics and are visible through the exported decorated class. `@model` already behaved this way; this helper makes own static state consistent for every decorated class.
  * @template T The type of the target wrapper constructor.

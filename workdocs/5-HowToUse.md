@@ -28,6 +28,8 @@ Metadata.set(MyClass, "description.class", "Example class");
 Metadata.get(MyClass, "description.class"); // "Example class"
 ```
 
+Nested keys are traversed along the configured splitter (default `"."`). Paths containing the segments `__proto__`, `prototype`, or `constructor` are rejected: `Metadata.get` returns `undefined` and `Metadata.set` does not write the value. Traversal only considers own properties, and missing nested intermediates are created as null-prototype objects, so metadata paths cannot pollute or inherit from prototypes.
+
 ### Working with Property and Method Types
 
 `@prop()`, `@method()`, and `@param()` capture design-time type information.
@@ -193,7 +195,7 @@ WrappedCounter.next(); // 1
 ```
 
 - Reserved keys (`length`, `name`, `prototype`, `arguments`, `caller`,
-  `__original`, `__decaf`) and keys already owned by `target` are not copied.
+  `constructor`, `__original`, `__decaf`) and keys already owned by `target` are not copied.
 - `this` inside a copied static method is the wrapper constructor. Reference
   the declaring class explicitly when a static method uses private static
   fields (`this.#privateStatic` throws on the wrapper).

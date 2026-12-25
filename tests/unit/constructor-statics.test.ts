@@ -215,6 +215,37 @@ describe("inheritConstructorStatics", () => {
     ).toBe("wrapper-original");
   });
 
+  it("skips an own static member named constructor and keeps the wrapper prototype chain unchanged", () => {
+    class Source {
+      static copied = "copied";
+    }
+    Object.defineProperty(Source, "constructor", {
+      value: "source-static-constructor",
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+
+    expect(
+      Object.prototype.hasOwnProperty.call(Source, "constructor")
+    ).toBe(true);
+    expect(
+      Object.getOwnPropertyDescriptor(Source, "constructor")?.value
+    ).toBe("source-static-constructor");
+
+    function Wrapper() {}
+    inheritConstructorStatics(Wrapper, Source);
+
+    expect(
+      Object.prototype.hasOwnProperty.call(Wrapper, "constructor")
+    ).toBe(false);
+    expect((Wrapper as any).constructor).toBe(Function);
+    expect(Object.getPrototypeOf(Wrapper)).toBe(Function.prototype);
+    expect(
+      Object.getOwnPropertyDescriptor(Wrapper, "copied")?.value
+    ).toBe("copied");
+  });
+
   it("can be applied repeatedly without duplicating or overwriting copied descriptors", () => {
     class Source {
       static value = 3;
