@@ -6,7 +6,6 @@ import {
   ObjectKeySplitter,
 } from "../constants";
 import "reflect-metadata";
-import { PACKAGE_NAME, VERSION } from "../version";
 import { resolveFlavour } from "../decoration/metadataLink";
 import {
   clonePublicMetadataValue as cloneValue,
@@ -546,4 +545,3 @@ export class Metadata {
   }
 }
 
-Metadata.registerLibrary(PACKAGE_NAME, VERSION);

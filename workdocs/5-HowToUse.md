@@ -204,11 +204,17 @@ WrappedCounter.next(); // 1
 
 ## Extension Registry
 
-The Phase 1 extension registry lets a module or library describe static and
-prototype extensions as a declarative pack, then install them explicitly on a
-target surface. Registering a pack only stores metadata; nothing is attached
-until `install()` runs. Existing `Decoration` overrides and package
-`sideEffects` remain active until Phase 2 (SAA-5410).
+The extension registry lets a module or library describe static and prototype
+extensions as a declarative pack, then install them explicitly on a target
+surface. Registering a pack only stores metadata; nothing is attached until
+`install()` runs. Dependent packages expose idempotent `installX()` facades;
+pack-backed facades call `registerExtensionPack(...)` and `install(...)` only
+when that facade runs — nothing pack-related happens at import — and the same
+facade registers the library version (`crypto`'s facade installs only its
+`ModelBuilder` helper and registers no version). Importing
+`@decaf-ts/decoration` does not itself call `Metadata.registerLibrary`, though
+it still runs a pre-existing static initializer in `src/decoration/builder.ts`
+that registers the global flavour and pending decorator resolvers.
 
 ```typescript
 import {
@@ -335,4 +341,5 @@ class RamOnlyService {}
 - **Metadata reads cross the class hierarchy and are cached**: `Metadata.get(Child, key)` merges inherited metadata and caches the resolved value per constructor. Writes through `Metadata.set`/decorators, constructor renames, prototype-chain changes, and store/splitter replacements invalidate or refresh the cache automatically. Do not mutate the mirrored `__decaf` object directly — write through `Metadata.set` so the cache is invalidated. `Metadata.invalidate()` is an internal method, not public API.
 - **`@param()` throws "Missing parameter types"**: parameter capture requires emitted `design:paramtypes` and `reflect-metadata`, and the decorator must be applied to a method parameter.
 - **`Metadata.set(key, value)` does not exist**: use `Metadata.set(ctorOrId, key, value)`. `Metadata.get` and `Metadata.set` accept a constructor or a string identifier.
-- **Why is my flavour ignored?** Make sure the flavour package module is imported for its side effect, and install a resolver that returns that flavour for the target (or use `@uses(flavour)` on the class).
+- **Why is my flavour ignored?** Import the flavour package and run its decoration/install step (for adapters, for example, importing `@decaf-ts/core/ram` sets the current flavour; framework packages expose `installX()` facades such as `installUiDecorators()`/`installForNest()`). Then install a resolver that returns that flavour for the target (or use `@uses(flavour)` on the class).
+- **Why is a package missing from `Metadata.libraries()` / a `Model.*` static undefined after import?** Package imports no longer self-register their library version or mutate classes. Call the package's `installX()` facade (or import the free introspection function) instead of relying on import-time side effects. `Metadata.registerLibrary` remains available for explicit registration; duplicate registration throws unless `Metadata.allowReregistration(true)` is set.

@@ -41,7 +41,7 @@ Minimal size: 112.2 KB kb gzipped
 
 - A small, builder-style API (`Decoration`) to define and apply decorators that can vary by "flavour" (for example, different frameworks or environments) while keeping a stable key-based API.
 - A centralized runtime `Metadata` store for reading and writing structured information about classes and their members, using `reflect-metadata` for design-time type hints.
-- A Phase 1 extension registry for declaratively registering and explicitly installing static or prototype extensions on target surfaces.
+- An extension registry for declaratively registering and explicitly installing static or prototype extensions on target surfaces.
 
 This module standardizes how decorators are composed, discovered, and executed across contexts, and how metadata is stored and queried at runtime.
 
@@ -76,16 +76,16 @@ This module standardizes how decorators are composed, discovered, and executed a
 - Copied static methods are the same function objects, but `this` at call time is the wrapper constructor, not the original class. Static reads and writes act on the wrapper's copied own statics and are visible through the exported decorated class. `@model` already behaved this way; the helper makes own static state consistent across decorated classes.
 - Private static fields are outside the copy semantics: a copied static method that evaluates `this.#privateStatic` throws because the wrapper lacks the original class's private brand. Reference the declaring class explicitly in such methods.
 
-### Extension registry (Phase 1)
+### Extension registry
 
-- `registerExtensionPack(pack)` validates and registers an `ExtensionPack` (`name`, optional `statics` / `prototype` maps by `ExtensionTarget`, optional `onConflict`). Registration is metadata-only: it does not mutate classes at import time.
+- `registerExtensionPack(pack)` validates and registers an `ExtensionPack` (`name`, optional `statics` / `prototype` maps by `ExtensionTarget`, optional `onConflict`). Registration is metadata-only: it never mutates classes; classes are patched only when `install(targets?)` runs.
 - `ExtensionTarget` names the supported surfaces: `"Model"`, `"Metadata"`, `"Injectables"`, `"Adapter"`, and `"Context"`. Bind runtime targets with `registerExtensionTarget(target, value)` or pass a `targets` mapping to `install(...)`.
 - `registration.install(targets?)` installs the pack's static and prototype functions through `defineExtension(...)`, returns an `ExtensionInstallation` with `keys` and `dispose()`, and is idempotent for the same resolved target set.
 - `dispose()` is safe to call more than once: disposing an installation restores the previous definition or the target's original property descriptor/absence; calling the registration handle or `registration.dispose()` also removes the pack from the registry.
 - `resolveExtension(...)` looks up registered extension functions; `defineExtension(target, kind, key, fn, options?)` is the low-level primitive for installing one function directly.
 - Conflicts throw `ExtensionConflictError` (code `409`) under the default `"reject"` policy; `"override"` keeps the previous definition reachable so disposal can restore it. Invalid extension/pack input throws `ExtensionError` (`400`), and missing/invalid targets or use after disposal throw `ExtensionError`.
 - Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and other `Object.prototype` member names) are rejected with `ExtensionError` (`400`) regardless of `onConflict` during pack validation, direct installation, and target registration. Re-installing the same function under the same `owner` is idempotent; a different `owner` follows the reject/override policy with a distinct entry. Overriding an existing pack name validates the new pack's duplicate slots and conflicts before disposing the prior registration, and target resolution uses a null-prototype lookup record.
-- Phase 1 keeps existing `Decoration` overrides and package `sideEffects` runtime installation in place; classes remain the extension and type surface until Phase 2 (SAA-5410).
+- The registry is the runtime mechanism for package extension packs: each pack-backed module calls `registerExtensionPack(...)` and `install(...)` only when its idempotent `installX()` facade runs — nothing pack-related runs at import. The same `installX()` facade registers the package version via `Metadata.registerLibrary` (except `crypto`, whose facade installs only its `ModelBuilder` helper and registers no version). `decoration` itself does not call `Metadata.registerLibrary` at import; it still has a pre-existing import-time static initializer in `src/decoration/builder.ts` that registers the global flavour and pending decorator resolvers.
 
 ### Metadata store
 
@@ -327,11 +327,17 @@ WrappedCounter.next(); // 1
 
 ## Extension Registry
 
-The Phase 1 extension registry lets a module or library describe static and
-prototype extensions as a declarative pack, then install them explicitly on a
-target surface. Registering a pack only stores metadata; nothing is attached
-until `install()` runs. Existing `Decoration` overrides and package
-`sideEffects` remain active until Phase 2 (SAA-5410).
+The extension registry lets a module or library describe static and prototype
+extensions as a declarative pack, then install them explicitly on a target
+surface. Registering a pack only stores metadata; nothing is attached until
+`install()` runs. Dependent packages expose idempotent `installX()` facades;
+pack-backed facades call `registerExtensionPack(...)` and `install(...)` only
+when that facade runs — nothing pack-related happens at import — and the same
+facade registers the library version (`crypto`'s facade installs only its
+`ModelBuilder` helper and registers no version). Importing
+`@decaf-ts/decoration` does not itself call `Metadata.registerLibrary`, though
+it still runs a pre-existing static initializer in `src/decoration/builder.ts`
+that registers the global flavour and pending decorator resolvers.
 
 ```typescript
 import {
@@ -458,7 +464,8 @@ class RamOnlyService {}
 - **Metadata reads cross the class hierarchy and are cached**: `Metadata.get(Child, key)` merges inherited metadata and caches the resolved value per constructor. Writes through `Metadata.set`/decorators, constructor renames, prototype-chain changes, and store/splitter replacements invalidate or refresh the cache automatically. Do not mutate the mirrored `__decaf` object directly — write through `Metadata.set` so the cache is invalidated. `Metadata.invalidate()` is an internal method, not public API.
 - **`@param()` throws "Missing parameter types"**: parameter capture requires emitted `design:paramtypes` and `reflect-metadata`, and the decorator must be applied to a method parameter.
 - **`Metadata.set(key, value)` does not exist**: use `Metadata.set(ctorOrId, key, value)`. `Metadata.get` and `Metadata.set` accept a constructor or a string identifier.
-- **Why is my flavour ignored?** Make sure the flavour package module is imported for its side effect, and install a resolver that returns that flavour for the target (or use `@uses(flavour)` on the class).
+- **Why is my flavour ignored?** Import the flavour package and run its decoration/install step (for adapters, for example, importing `@decaf-ts/core/ram` sets the current flavour; framework packages expose `installX()` facades such as `installUiDecorators()`/`installForNest()`). Then install a resolver that returns that flavour for the target (or use `@uses(flavour)` on the class).
+- **Why is a package missing from `Metadata.libraries()` / a `Model.*` static undefined after import?** Package imports no longer self-register their library version or mutate classes. Call the package's `installX()` facade (or import the free introspection function) instead of relying on import-time side effects. `Metadata.registerLibrary` remains available for explicit registration; duplicate registration throws unless `Metadata.allowReregistration(true)` is set.
 
 
 ### Related

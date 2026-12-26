@@ -247,24 +247,23 @@ describe(`E2E Metadata Tests [${TEST_ROOT}]`, () => {
   });
 
   describe("Library Registration", () => {
-    it("should list registered libraries", () => {
+    it("should start with an empty library registry (no import-time self-registration)", () => {
       const libraries = Metadata.libraries();
 
       expect(libraries).toBeDefined();
       expect(typeof libraries).toBe("object");
-      // At least one library should be registered
-      expect(Object.keys(libraries).length).toBeGreaterThan(0);
+      expect(libraries).toEqual({});
     });
 
-    it("should throw when registering duplicate library", () => {
-      const libraries = Metadata.libraries();
-      const existingLibrary = Object.keys(libraries)[0];
+    it("should register a library and throw when registering a duplicate", () => {
+      const library = "@decaf-ts/decoration-e2e-library";
+      Metadata.registerLibrary(library, "1.0.0");
 
-      if (existingLibrary) {
-        expect(() => {
-          Metadata.registerLibrary(existingLibrary, "1.0.0");
-        }).toThrow();
-      }
+      expect(Metadata.libraries()[library]).toBe("1.0.0");
+      expect(() => {
+        Metadata.registerLibrary(library, "1.0.1");
+      }).toThrow();
+      expect(Metadata.libraries()[library]).toBe("1.0.0");
     });
   });
 
