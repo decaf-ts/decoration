@@ -259,8 +259,14 @@ registration.dispose();
 - The default `onConflict: "reject"` throws `ExtensionConflictError` (code
   `409`) when a key or pack name is already defined. With
   `onConflict: "override"`, the new definition is installed and the previous
-  one (or original holder descriptor) is restored by `dispose()`. Pack
-  definitions are compared by identity when registering the same name again.
+  one (or original holder descriptor) is restored when the current definition
+  is disposed. Disposing a definition that is no longer current (an overridden
+  predecessor) is a safe no-op that marks it stale without touching the
+  current definition; restore walks past such disposed predecessors, so they
+  are never resurrected, and if none remain active the original holder
+  descriptor or absence is restored. Disposing predecessor and override in
+  either order therefore cleans up completely. Pack definitions are compared
+  by identity when registering the same name again.
 - Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and
   other `Object.prototype` member names) throw `ExtensionError` (code `400`)
   regardless of `onConflict` during pack validation, `defineExtension`, and
@@ -276,7 +282,9 @@ registration.dispose();
   and looks up the active installed definition; both return the function or
   `undefined`.
 - `defineExtension(target, kind, key, fn, options?)` is the low-level primitive
-  behind pack installation and returns a disposer.
+  behind pack installation and returns a stale-safe disposer that restores the
+  nearest active previous definition (skipping disposed predecessors) or the
+  target's original descriptor/absence.
 
 ## Utility Decorators
 

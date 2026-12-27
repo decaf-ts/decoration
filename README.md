@@ -32,7 +32,7 @@ The decoration module provides a small, composable system for building and apply
 
 Documentation available [here](https://decaf-ts.github.io/decoration/)
 
-Minimal size: 112.2 KB kb gzipped
+Minimal size: 112.4 KB kb gzipped
 
 
 # Description
@@ -81,9 +81,9 @@ This module standardizes how decorators are composed, discovered, and executed a
 - `registerExtensionPack(pack)` validates and registers an `ExtensionPack` (`name`, optional `statics` / `prototype` maps by `ExtensionTarget`, optional `onConflict`). Registration is metadata-only: it never mutates classes; classes are patched only when `install(targets?)` runs.
 - `ExtensionTarget` names the supported surfaces: `"Model"`, `"Metadata"`, `"Injectables"`, `"Adapter"`, and `"Context"`. Bind runtime targets with `registerExtensionTarget(target, value)` or pass a `targets` mapping to `install(...)`.
 - `registration.install(targets?)` installs the pack's static and prototype functions through `defineExtension(...)`, returns an `ExtensionInstallation` with `keys` and `dispose()`, and is idempotent for the same resolved target set.
-- `dispose()` is safe to call more than once: disposing an installation restores the previous definition or the target's original property descriptor/absence; calling the registration handle or `registration.dispose()` also removes the pack from the registry.
-- `resolveExtension(...)` looks up registered extension functions; `defineExtension(target, kind, key, fn, options?)` is the low-level primitive for installing one function directly.
-- Conflicts throw `ExtensionConflictError` (code `409`) under the default `"reject"` policy; `"override"` keeps the previous definition reachable so disposal can restore it. Invalid extension/pack input throws `ExtensionError` (`400`), and missing/invalid targets or use after disposal throw `ExtensionError`.
+- `dispose()` is safe to call more than once and the disposal order does not matter: each installed entry tracks its own disposed state, so disposing an overridden predecessor while its override is current marks the predecessor stale and leaves the current definition in place (it is never resurrected). Disposing the current definition restores the nearest still-active previous definition, skipping any predecessors that were already disposed; when no active predecessor remains, the target's original property descriptor or absence is restored. Disposing the predecessor and override entries in any order therefore cleans up the target completely. Calling the registration handle or `registration.dispose()` also removes the pack from the registry.
+- `resolveExtension(...)` looks up registered extension functions; `defineExtension(target, kind, key, fn, options?)` is the low-level primitive for installing one function directly and returns a stale-safe disposer.
+- Conflicts throw `ExtensionConflictError` (code `409`) under the default `"reject"` policy; `"override"` keeps the previous definition reachable so disposal can restore it, skipping predecessors that were already disposed. Invalid extension/pack input throws `ExtensionError` (`400`), and missing/invalid targets or use after disposal throw `ExtensionError`.
 - Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and other `Object.prototype` member names) are rejected with `ExtensionError` (`400`) regardless of `onConflict` during pack validation, direct installation, and target registration. Re-installing the same function under the same `owner` is idempotent; a different `owner` follows the reject/override policy with a distinct entry. Overriding an existing pack name validates the new pack's duplicate slots and conflicts before disposing the prior registration, and target resolution uses a null-prototype lookup record.
 - The registry is the runtime mechanism for package extension packs: each pack-backed module calls `registerExtensionPack(...)` and `install(...)` only when its idempotent `installX()` facade runs — nothing pack-related runs at import. The same `installX()` facade registers the package version via `Metadata.registerLibrary` (except `crypto`, whose facade installs only its `ModelBuilder` helper and registers no version). `decoration` itself does not call `Metadata.registerLibrary` at import; it still has a pre-existing import-time static initializer in `src/decoration/builder.ts` that registers the global flavour and pending decorator resolvers.
 
@@ -382,8 +382,14 @@ registration.dispose();
 - The default `onConflict: "reject"` throws `ExtensionConflictError` (code
   `409`) when a key or pack name is already defined. With
   `onConflict: "override"`, the new definition is installed and the previous
-  one (or original holder descriptor) is restored by `dispose()`. Pack
-  definitions are compared by identity when registering the same name again.
+  one (or original holder descriptor) is restored when the current definition
+  is disposed. Disposing a definition that is no longer current (an overridden
+  predecessor) is a safe no-op that marks it stale without touching the
+  current definition; restore walks past such disposed predecessors, so they
+  are never resurrected, and if none remain active the original holder
+  descriptor or absence is restored. Disposing predecessor and override in
+  either order therefore cleans up completely. Pack definitions are compared
+  by identity when registering the same name again.
 - Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and
   other `Object.prototype` member names) throw `ExtensionError` (code `400`)
   regardless of `onConflict` during pack validation, `defineExtension`, and
@@ -399,7 +405,9 @@ registration.dispose();
   and looks up the active installed definition; both return the function or
   `undefined`.
 - `defineExtension(target, kind, key, fn, options?)` is the low-level primitive
-  behind pack installation and returns a disposer.
+  behind pack installation and returns a stale-safe disposer that restores the
+  nearest active previous definition (skipping disposed predecessors) or the
+  target's original descriptor/absence.
 
 ## Utility Decorators
 

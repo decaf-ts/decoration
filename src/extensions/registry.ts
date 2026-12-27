@@ -260,18 +260,78 @@ export interface DefineExtensionOptions {
   readonly isActive?: () => boolean;
 }
 
+/**
+ * @description Internal record of one installed extension member and its override chain.
+ * @summary Tracks the target and holder that received the property, the installed function and owner, enumerability, the holder's original own-property descriptor or absence, the active-state predicate supplied by the caller, the overridden predecessor entry, and whether the entry has been disposed. Disposing sets `disposed` to `true` before the stale-current check so a disposed entry is never treated as active again when unwinding an override chain.
+ * @interface InstalledExtension
+ * @private
+ * @memberOf module:decoration
+ */
 interface InstalledExtension {
+  /**
+   * @description Object or constructor passed to {@link defineExtension}.
+   * @type {object}
+   */
   readonly target: object;
+  /**
+   * @description Object that actually holds the defined property: the target itself for `"static"` or `target.prototype` for `"prototype"`.
+   * @type {object}
+   */
   readonly holder: object;
+  /**
+   * @description Whether the member was installed on the target directly or on its prototype.
+   * @type {ExtensionKind}
+   */
   readonly kind: ExtensionKind;
+  /**
+   * @description Property name under which the extension was installed.
+   * @type {string}
+   */
   readonly key: string;
+  /**
+   * @description Function implementation installed on the holder.
+   * @type {ExtensionFunction}
+   */
   readonly fn: ExtensionFunction;
+  /**
+   * @description Owner recorded for conflict messages and ownership-scoped idempotency.
+   * @type {string}
+   */
   readonly owner: string;
+  /**
+   * @description Whether the installed property descriptor is enumerable.
+   * @type {boolean}
+   */
   readonly enumerable: boolean;
+  /**
+   * @description Whether the holder owned its own property for `key` before installation.
+   * @type {boolean}
+   */
   readonly hadOwn: boolean;
+  /**
+   * @description Original own-property descriptor captured from the holder before installation, when one existed.
+   * @type {PropertyDescriptor}
+   */
   readonly previousDescriptor?: PropertyDescriptor;
+  /**
+   * @description Caller-supplied predicate reporting whether the definition is still active; pack installations bind it to the pack state and direct definitions default to always active.
+   * @type {function(): boolean}
+   */
   readonly isActive: () => boolean;
+  /**
+   * @description Entry that was current on the same key when this entry was installed, forming the override chain restored or skipped during disposal.
+   * @type {InstalledExtension}
+   */
   readonly previous?: InstalledExtension;
+  /**
+   * @description Whether this entry's disposer has run. Set to `true` by `disposeInstalled` on every disposer call, including stale disposers, so the entry is excluded from active-state checks and predecessor restoration.
+   * @type {boolean}
+   */
+  disposed: boolean;
+  /**
+   * @description Stable disposer returned to the caller and exposed on the installation handle.
+   * @type {function(): void}
+   */
   dispose: () => void;
 }
 
@@ -559,13 +619,67 @@ function sameTargets(
   return aKeys.every((key) => a[key] === b[key]);
 }
 
+/**
+ * @description Reports whether an installed extension entry is still eligible to be current.
+ * @summary An entry counts as active only when its disposer has not run (`disposed` is `false`) and its caller-supplied `isActive` predicate reports active. Used by {@link defineExtension} for idempotency and conflict checks and by `disposeInstalled` to skip disposed or pack-inactive predecessors while unwinding an override chain.
+ * @param {InstalledExtension} entry Installed entry to evaluate.
+ * @returns {boolean} `true` when the entry has not been disposed and its `isActive` predicate returns truthy.
+ * @function isEntryActive
+ * @private
+ * @memberOf module:decoration
+ */
+function isEntryActive(entry: InstalledExtension): boolean {
+  return !entry.disposed && entry.isActive();
+}
+
+/**
+ * @description Disposes one installed extension entry and restores the nearest active predecessor or original property state.
+ * @summary Marks `entry.disposed` as `true` before the stale-current check, so even a stale disposer prevents the entry from being treated as active later. After the stale check (which returns without touching the target when another entry is current or the bucket is gone), walks `entry.previous` skipping entries where `isEntryActive` is `false` to find the nearest active predecessor. Restores that predecessor in both the installed bucket and the holder property descriptor when found; otherwise removes the bucket entry and restores the chain root's original own-property descriptor or deletes the property. Safe to call more than once: a second call marks the entry disposed again and returns because the entry is no longer current.
+ * @param {InstalledExtension} entry Installed entry to dispose.
+ * @returns {void}
+ * @function disposeInstalled
+ * @private
+ * @mermaid
+ * %%{init: {'theme':'base','themeVariables':{'primaryColor':'#E3F2FD','primaryTextColor':'#1A237E','primaryBorderColor':'#90CAF9','lineColor':'#64B5F6','secondaryColor':'#E8F5E9','tertiaryColor':'#FFF3E0'}}}%%
+ * sequenceDiagram
+ *   autonumber
+ *   participant C as Caller
+ *   participant D as disposeInstalled
+ *   participant R as RegistryState
+ *   participant H as TargetHolder
+ *   C->>+D: entry
+ *   D->>D: entry.disposed = true
+ *   D->>+R: look up current bucket entry
+ *   R-->>-D: current entry or missing
+ *   alt entry is not current
+ *     D-->>-C: return (stale disposer)
+ *   else entry is current
+ *     D->>+R: find nearest active predecessor (skip disposed/inactive)
+ *     R-->>-D: active previous or none
+ *     alt active previous exists
+ *       D->>+R: bucket.set(key, previous)
+ *       R-->>-D: stored
+ *       D->>+H: defineProperty(previous.fn)
+ *       H-->>-D: restored
+ *     else no active predecessor
+ *       D->>+R: bucket.delete(key)
+ *       R-->>-D: removed
+ *       D->>+H: restore root descriptor or delete key
+ *       H-->>-D: restored
+ *     end
+ *     D-->>-C: void
+ *   end
+ * @memberOf module:decoration
+ */
 function disposeInstalled(entry: InstalledExtension): void {
+  entry.disposed = true;
+
   const state = installedExtensions.get(entry.target);
   const bucket = state ? bucketFor(state, entry.kind) : undefined;
   if (!bucket || bucket.get(entry.key) !== entry) return;
 
   let previous = entry.previous;
-  while (previous && !previous.isActive()) previous = previous.previous;
+  while (previous && !isEntryActive(previous)) previous = previous.previous;
 
   if (previous) {
     bucket.set(entry.key, previous);
@@ -591,7 +705,7 @@ function disposeInstalled(entry: InstalledExtension): void {
 
 /**
  * @description Installs a single extension function as a static or prototype property and returns a disposer.
- * @summary Low-level primitive used directly by callers and by pack installation. It validates the extension kind, target, key, and function before mutating the target; reserved keys (`__proto__`, `constructor`, `prototype`, `Object.prototype` member names such as `toString`, `valueOf`, or `hasOwnProperty`, and function-intrinsic/thenable keys `name`, `length`, `arguments`, `caller`, `callee`, `apply`, `bind`, `call`, and `then`) are rejected with code `400` before any mutation, independent of the conflict policy. Re-defining the same active function for the same key and `owner` is idempotent and returns the existing disposer; a different owner is treated as a conflict and follows the active conflict policy instead of being idempotent. A different active definition, or an existing own or inherited property on the holder, raises {@link ExtensionConflictError} unless the conflict policy is `"override"`; conflict probing walks the holder's prototype chain with own-property descriptors (`Object.getOwnPropertyDescriptor`) and never invokes inherited accessors or getters. Overriding keeps the previous definition or descriptor so disposal can restore it. The property is defined as writable and configurable with `enumerable` defaulting to `false`. The returned disposer is stale-safe: it does nothing when the definition is no longer the current one, otherwise it restores the previous active definition or the holder's original descriptor or absence.
+ * @summary Low-level primitive used directly by callers and by pack installation. It validates the extension kind, target, key, and function before mutating the target; reserved keys (`__proto__`, `constructor`, `prototype`, `Object.prototype` member names such as `toString`, `valueOf`, or `hasOwnProperty`, and function-intrinsic/thenable keys `name`, `length`, `arguments`, `caller`, `callee`, `apply`, `bind`, `call`, and `then`) are rejected with code `400` before any mutation, independent of the conflict policy. An installed entry counts as active only when its disposer has not run (`disposed` is `false`) and its `isActive` predicate reports active. Re-defining the same active function for the same key and `owner` is idempotent and returns the existing disposer; a different owner is treated as a conflict and follows the active conflict policy instead of being idempotent. A different active definition, or an existing own or inherited property on the holder, raises {@link ExtensionConflictError} unless the conflict policy is `"override"`; conflict probing walks the holder's prototype chain with own-property descriptors (`Object.getOwnPropertyDescriptor`) and never invokes inherited accessors or getters. Overriding keeps the previous definition or descriptor so disposal can restore it. The property is defined as writable and configurable with `enumerable` defaulting to `false`. The returned disposer is stale-safe: every call marks the entry disposed, and when the definition is no longer the current one the disposer otherwise does nothing; when the entry is current, disposal restores the nearest previous active definition, skipping disposed or inactive predecessors, or restores the chain root's original descriptor or absence.
  * @param {object} target Object or constructor that receives the extension; for `"prototype"` the definition is installed on `target.prototype`.
  * @param {ExtensionKind} kind Whether to install on the target directly (`"static"`) or on its prototype (`"prototype"`).
  * @param {string} key Non-empty, trimmed, non-reserved property name for the extension.
@@ -637,13 +751,14 @@ function disposeInstalled(entry: InstalledExtension): void {
  *     D-->>-C: new disposer
  *   end
  *   C->>+D: dispose()
- *   D->>+R: check entry is still current
- *   R-->>-D: current or stale
+ *   D->>D: mark entry disposed
+ *   D->>+R: check entry is current and find nearest active previous
+ *   R-->>-D: current or stale / active previous or none
  *   alt entry is current with active previous
  *     D->>+H: restore previous definition
  *     H-->>-D: restored
- *   else entry is current without previous
- *     D->>+H: restore original descriptor or delete property
+ *   else entry is current without active previous
+ *     D->>+H: restore root descriptor or delete property
  *     H-->>-D: restored
  *   end
  *   D-->>-C: done
@@ -699,13 +814,13 @@ export function defineExtension(
     existing &&
     existing.fn === fn &&
     existing.owner === owner &&
-    existing.isActive()
+    isEntryActive(existing)
   ) {
     return existing.dispose;
   }
 
   if (existing) {
-    if (existing.isActive() && policy !== "override")
+    if (isEntryActive(existing) && policy !== "override")
       throw new ExtensionConflictError(
         `Extension conflict on ${kind} ${key}: already defined by ${existing.owner}`
       );
@@ -741,6 +856,7 @@ export function defineExtension(
     previousDescriptor,
     isActive,
     previous: existing,
+    disposed: false,
     dispose: () => undefined,
   };
   entry.dispose = () => disposeInstalled(entry);
