@@ -4,7 +4,7 @@
 
 - A small, builder-style API (`Decoration`) to define and apply decorators that can vary by "flavour" (for example, different frameworks or environments) while keeping a stable key-based API.
 - A centralized runtime `Metadata` store for reading and writing structured information about classes and their members, using `reflect-metadata` for design-time type hints.
-- An extension registry for declaratively registering and explicitly installing static or prototype extensions on target surfaces.
+- Metadata-category decorator registration and discovery: decorator-providing modules publish decorators, `ModelBuilder` methods, and `AttributeBuilder` methods under named `Metadata` categories at import time, and consumers read them without any extension pack or explicit install wiring.
 
 This module standardizes how decorators are composed, discovered, and executed across contexts, and how metadata is stored and queried at runtime.
 
@@ -39,16 +39,17 @@ This module standardizes how decorators are composed, discovered, and executed a
 - Copied static methods are the same function objects, but `this` at call time is the wrapper constructor, not the original class. Static reads and writes act on the wrapper's copied own statics and are visible through the exported decorated class. `@model` already behaved this way; the helper makes own static state consistent across decorated classes.
 - Private static fields are outside the copy semantics: a copied static method that evaluates `this.#privateStatic` throws because the wrapper lacks the original class's private brand. Reference the declaring class explicitly in such methods.
 
-### Extension registry
+### Metadata-category decorator registration and discovery
 
-- `registerExtensionPack(pack)` validates and registers an `ExtensionPack` (`name`, optional `statics` / `prototype` maps by `ExtensionTarget`, optional `onConflict`). Registration is metadata-only: it never mutates classes; classes are patched only when `install(targets?)` runs.
-- `ExtensionTarget` names the supported surfaces: `"Model"`, `"Metadata"`, `"Injectables"`, `"Adapter"`, and `"Context"`. Bind runtime targets with `registerExtensionTarget(target, value)` or pass a `targets` mapping to `install(...)`.
-- `registration.install(targets?)` installs the pack's static and prototype functions through `defineExtension(...)`, returns an `ExtensionInstallation` with `keys` and `dispose()`, and is idempotent for the same resolved target set.
-- `dispose()` is safe to call more than once and the disposal order does not matter: each installed entry tracks its own disposed state, so disposing an overridden predecessor while its override is current marks the predecessor stale and leaves the current definition in place (it is never resurrected). Disposing the current definition restores the nearest still-active previous definition, skipping any predecessors that were already disposed; when no active predecessor remains, the target's original property descriptor or absence is restored. Disposing the predecessor and override entries in any order therefore cleans up the target completely. Calling the registration handle or `registration.dispose()` also removes the pack from the registry.
-- `resolveExtension(...)` looks up registered extension functions; `defineExtension(target, kind, key, fn, options?)` is the low-level primitive for installing one function directly and returns a stale-safe disposer.
-- Conflicts throw `ExtensionConflictError` (code `409`) under the default `"reject"` policy; `"override"` keeps the previous definition reachable so disposal can restore it, skipping predecessors that were already disposed. Invalid extension/pack input throws `ExtensionError` (`400`), and missing/invalid targets or use after disposal throw `ExtensionError`.
-- Reserved target names and keys (`__proto__`, `constructor`, `prototype`, and other `Object.prototype` member names) are rejected with `ExtensionError` (`400`) regardless of `onConflict` during pack validation, direct installation, and target registration. Re-installing the same function under the same `owner` is idempotent; a different `owner` follows the reject/override policy with a distinct entry. Overriding an existing pack name validates the new pack's duplicate slots and conflicts before disposing the prior registration, and target resolution uses a null-prototype lookup record.
-- The registry is the runtime mechanism for package extension packs: each pack-backed module calls `registerExtensionPack(...)` and `install(...)` only when its idempotent `installX()` facade runs — nothing pack-related runs at import. The same `installX()` facade registers the package version via `Metadata.registerLibrary` (except `crypto`, whose facade installs only its `ModelBuilder` helper and registers no version). `decoration` itself does not call `Metadata.registerLibrary` at import; it still has a pre-existing import-time static initializer in `src/decoration/builder.ts` that registers the global flavour and pending decorator resolvers.
+- The previous extension-registry architecture is removed: `@decaf-ts/decoration` exports no `ExtensionPack`, `registerExtensionPack`, `resolveExtension`, `defineExtension`, `registerExtensionTarget`, `ExtensionInstallation`, `ExtensionError`, or `ExtensionConflictError`, and there is no `src/extensions/*` module.
+- Decorator discovery now uses `Metadata` categories. `DecorationKeys.DECORATORS = "decorators"` and the `DecoratorCategories` enum define the supported category names:
+  - `DecoratorCategories.DECORATORS` (`"decorators"`): the decorator-factory registry, whose key convention matches existing validation storage (`validation.<key>`).
+  - `DecoratorCategories.MODEL_BUILDER` (`"modelBuilder"`): `ModelBuilder` prototype method implementations keyed by method name.
+  - `DecoratorCategories.ATTRIBUTE_BUILDER` (`"attributeBuilder"`): `AttributeBuilder` prototype method implementations keyed by method name.
+- `Metadata.registerDecorator(category, key, value)` stores a decorator or value under the category's `Metadata` bucket using the same `Symbol.for(category)` symbol and splitter layout as `Metadata.set(categoryString, key, value)`. It validates non-empty string category and key values, uses last-write-wins semantics, and is intended to be called at module import time by decorator-providing modules.
+- `Metadata.decorators(category)` returns a defensive clone of the whole category map (`{}` when the category is absent); `Metadata.decorators(category, key)` returns a defensive clone of one value (`undefined` when absent). `Metadata.categories()` lists registered category names whose bucket exists in the metadata store.
+- `ModelBuilder` (in the later Phase 2 children) reads the `modelBuilder`, `attributeBuilder`, and `decorators` categories so every loaded decorator is enabled automatically, with no extension pack and no explicit `installX()` wiring.
+- Import-time behavior is restored: importing `@decaf-ts/decoration` calls `Metadata.registerLibrary(PACKAGE_NAME, VERSION)`, so `Metadata.libraries()` includes `@decaf-ts/decoration`. The `Decoration` static initializer registers the global flavour resolver and pending decorator resolver at import, and `package.json` declares truthful `sideEffects` entries for these import-time effects.
 
 ### Metadata store
 
@@ -66,15 +67,16 @@ This module standardizes how decorators are composed, discovered, and executed a
   - `type(ctor, prop)`: read the recorded design type for a property.
   - `params(ctor, method)` / `return(ctor, method)`: read recorded method signature types.
   - `get` / `set(ctor, key, value)`: low-level access to arbitrary paths.
+  - `registerLibrary(library, version)` / `libraries()`: register and list decoration-aware library versions; `registerLibrary` throws on duplicate registration unless `Metadata.allowReregistration(true)` is set. Importing this package registers `@decaf-ts/decoration` itself.
+  - `registerDecorator(category, key, value)` / `decorators(category, key?)` / `categories()`: store and read decorator category registrations (see above).
 
 ## Constants and types
 
 - `DefaultFlavour`: the default flavour identifier (`"decaf"`).
 - `ObjectKeySplitter`: delimiter for nested metadata keys (`"."`).
-- `DecorationKeys`: well-known metadata keys (`REFLECT`, `PROPERTIES`, `CLASS`, `DESCRIPTION`, `FLAVOUR`, etc.).
+- `DecorationKeys`: well-known metadata keys (`REFLECT`, `PROPERTIES`, `CLASS`, `DESCRIPTION`, `FLAVOUR`, `LIBRARIES`, `DECORATORS`, etc.).
 - `DefaultMetadata`: the default metadata shape used as a base.
-- `ExtensionKind`: `"static"` or `"prototype"`.
-- `ExtensionConflictPolicy`: `"reject"` (default) or `"override"`.
+- `DecoratorCategories`: metadata categories for decorator discovery (`DECORATORS = "decorators"`, `MODEL_BUILDER = "modelBuilder"`, `ATTRIBUTE_BUILDER = "attributeBuilder"`).
 - `BasicMetadata` / `Constructor`: utility types that describe the metadata structure and a class constructor signature.
 
 ## Design highlights
@@ -82,3 +84,4 @@ This module standardizes how decorators are composed, discovered, and executed a
 - **Composable and flavour-aware**: the `Decoration` builder lets different environments or frameworks contribute distinct decorator behavior under the same semantic key, useful for adapters (for example Angular vs React components) without changing consumer imports.
 - **Predictable application order**: the resolved base decorators are applied first, followed by the extras for that flavour.
 - **Introspectable metadata**: the `Metadata` store makes it easy to record and query runtime facts about models, properties, and behavior. This is especially useful for ORMs, serializers, validators, and UI bindings.
+- **Import-time category discovery**: decorator-providing modules register themselves under metadata categories when imported, so loaded decorators are discovered automatically without extension packs or explicit install facades.

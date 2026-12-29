@@ -21,7 +21,7 @@ function getExportPath(): string {
     case "dist":
       return basePath + `/${pkg["name"].split("/")[1]}.cjs`;
     case "lib":
-      return basePath + `/index.cjs`;
+      return basePath + `/cjs/index.cjs`;
     default:
       return basePath + `/index`;
   }

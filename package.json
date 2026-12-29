@@ -99,7 +99,14 @@
   },
   "main": "./lib/cjs/index.cjs",
   "module": "./lib/esm/index.js",
-  "sideEffects": false,
+  "sideEffects": [
+    "./lib/esm/index.js",
+    "./lib/cjs/index.cjs",
+    "./lib/esm/metadata/Metadata.js",
+    "./lib/cjs/metadata/Metadata.cjs",
+    "./lib/esm/decoration/builder.js",
+    "./lib/cjs/decoration/builder.cjs"
+  ],
   "overrides": {
     "open": "^11.0.0",
     "glob": "^14.0.7",

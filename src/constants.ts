@@ -20,7 +20,7 @@ export const ObjectKeySplitter = ".";
 
 /**
  * @description Metadata token registry for the decoration system.
- * @summary Enumerates the keys used during reflection and metadata storage for classes, properties, methods, descriptions, and registered libraries.
+ * @summary Enumerates the keys used during reflection and metadata storage for classes, properties, methods, descriptions, registered libraries, and decorator categories.
  * @enum {string}
  * @readonly
  * @const DecorationKeys
@@ -29,6 +29,11 @@ export const ObjectKeySplitter = ".";
 export enum DecorationKeys {
   /** @description Storage bucket for decoration-aware library registrations. */
   LIBRARIES = "libraries",
+  /**
+   * @description Default metadata category name for decorator registrations (`"decorators"`).
+   * @summary Maps to the top-level `Symbol.for("decorators")` metadata bucket used by {@link Metadata.registerDecorator} and {@link Metadata.decorators}. Coordinates with the existing validation decorator storage, whose decorator factories are keyed under the `validation.<key>` path (for example `validation.required`) in the same bucket.
+   */
+  DECORATORS = "decorators",
   /** @description Storage key mirrored on constructors that holds runtime metadata. */
   REFLECT = `__${DefaultFlavour}`,
   /** @description Container of reflected property metadata for a model. */
@@ -55,9 +60,40 @@ export enum DecorationKeys {
   DESIGN_RETURN = "design:returntype",
 }
 
+/**
+ * @description Represents the lifecycle state of a decorator execution.
+ * @summary Represents the lifecycle state of a decorator execution.
+ * @enum {string}
+ */
 export enum DecorationState {
   PENDING = "pending",
   ONGOING = "ongoing",
+}
+
+/**
+ * @description Category names for decorator registration in the metadata store.
+ * @summary Enumerates the category names accepted by {@link Metadata.registerDecorator} and {@link Metadata.decorators}. Each category maps to a top-level metadata symbol bucket via `Symbol.for(category)`; `DECORATORS` (`"decorators"`) shares the bucket used by existing validation decorator storage under `validation.<key>`, while `MODEL_BUILDER` and `ATTRIBUTE_BUILDER` name the buckets used for builder-side decorator discovery. Registration is performed directly at import time with no extension packs or install facades.
+ * @enum {string}
+ * @readonly
+ * @const DecoratorCategories
+ * @memberOf module:decoration
+ */
+export enum DecoratorCategories {
+  /**
+   * @description Category for general decorator registrations.
+   * @summary Resolves to `"decorators"` through {@link DecorationKeys.DECORATORS} and addresses the `Symbol.for("decorators")` bucket that coordinates with the existing validation decorator storage under `validation.<key>`.
+   */
+  DECORATORS = DecorationKeys.DECORATORS,
+  /**
+   * @description Category for model builder decorator registrations.
+   * @summary Addresses the `Symbol.for("modelBuilder")` metadata bucket used to discover decorators registered at import time for model building.
+   */
+  MODEL_BUILDER = "modelBuilder",
+  /**
+   * @description Category for attribute builder decorator registrations.
+   * @summary Addresses the `Symbol.for("attributeBuilder")` metadata bucket used to discover decorators registered at import time for attribute building.
+   */
+  ATTRIBUTE_BUILDER = "attributeBuilder",
 }
 
 /**

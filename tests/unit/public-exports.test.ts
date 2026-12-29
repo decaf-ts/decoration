@@ -36,6 +36,7 @@ const expectedRuntimeExports = [
   "Decoration",
   "DecorationKeys",
   "DecorationState",
+  "DecoratorCategories",
   "DefaultFlavour",
   "DefaultMetadata",
   "Metadata",
@@ -84,5 +85,45 @@ describe("public export surface", () => {
     expect(typeof pkg.resolvePendingDecorators).toBe("function");
     expect(pkg.DefaultFlavour).toBe("decaf");
     expect(pkg.ObjectKeySplitter).toBe(".");
+  });
+
+  it("exposes DecoratorCategories and the DECORATORS decoration key", () => {
+    expect(pkg.DecorationKeys.DECORATORS).toBe("decorators");
+    expect(pkg.DecoratorCategories.DECORATORS).toBe("decorators");
+    expect(pkg.DecoratorCategories.DECORATORS).toBe(
+      pkg.DecorationKeys.DECORATORS
+    );
+    expect(pkg.DecoratorCategories.MODEL_BUILDER).toBe("modelBuilder");
+    expect(pkg.DecoratorCategories.ATTRIBUTE_BUILDER).toBe("attributeBuilder");
+    expect(Object.values(pkg.DecoratorCategories)).toEqual([
+      "decorators",
+      "modelBuilder",
+      "attributeBuilder",
+    ]);
+  });
+
+  it("exposes the Metadata decorator-category API", () => {
+    expect(typeof pkg.Metadata.registerDecorator).toBe("function");
+    expect(typeof pkg.Metadata.decorators).toBe("function");
+    expect(typeof pkg.Metadata.categories).toBe("function");
+  });
+
+  it("does not export the removed extension-registry API", () => {
+    const removedExtensionExports = [
+      "ExtensionPack",
+      "registerExtensionPack",
+      "resolveExtension",
+      "defineExtension",
+      "registerExtensionTarget",
+      "ExtensionInstallation",
+      "ExtensionError",
+      "ExtensionConflictError",
+      "ExtensionRegistration",
+    ];
+
+    removedExtensionExports.forEach((name) => {
+      expect(pkg).not.toHaveProperty(name);
+      expect((pkg as any)[name]).toBeUndefined();
+    });
   });
 });

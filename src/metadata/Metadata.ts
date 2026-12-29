@@ -6,6 +6,7 @@ import {
   ObjectKeySplitter,
 } from "../constants";
 import "reflect-metadata";
+import { PACKAGE_NAME, VERSION } from "../version";
 import { resolveFlavour } from "../decoration/metadataLink";
 import {
   clonePublicMetadataValue as cloneValue,
@@ -43,7 +44,7 @@ export { getValueBySplitter, setValueBySplitter };
 
 /**
  * @description Centralized runtime metadata store bound to constructors.
- * @summary Provides utilities to read and write structured metadata for classes and their members, with optional mirroring onto the constructor via a well-known symbol key. Supports nested key paths using a configurable splitter and offers both instance and static APIs; storage, reflection, and resolution mechanics are delegated to internal metadata modules while this facade preserves the public API.
+ * @summary Provides utilities to read and write structured metadata for classes and their members, with optional mirroring onto the constructor via a well-known symbol key. Supports nested key paths using a configurable splitter, decorator category registration via {@link Metadata.registerDecorator} and {@link Metadata.decorators}, and offers both instance and static APIs; storage, reflection, and resolution mechanics are delegated to internal metadata modules while this facade preserves the public API. Importing this module self-registers the package name and version through {@link Metadata.registerLibrary}.
  * @template M The model type the metadata belongs to.
  * @template META Extends BasicMetadata<M> representing the metadata structure.
  * @param {string} [flavour=DefaultFlavour] Optional flavour identifier applied when instantiating helper builders.
@@ -65,6 +66,12 @@ export { getValueBySplitter, setValueBySplitter };
  */
 export class Metadata {
   private static _allowReRegistration = false;
+  /**
+   * @description Registered decorator category names recorded through {@link Metadata.registerDecorator}.
+   * @summary Tracks category names so {@link Metadata.categories} can report those whose top-level symbol bucket still exists.
+   * @private
+   */
+  private static _categories = new Set<string>();
   /**
    * @description In-memory storage of metadata by constructor symbol
    * @summary Maps a Symbol derived from the constructor to its metadata object, enabling efficient lookup.
@@ -94,6 +101,7 @@ export class Metadata {
    * @returns {void}
    */
   private static invalidate(): void {
+    if (this._cacheStore !== this._metadata) this._categories.clear();
     this._revision++;
     this._resolved = new WeakMap();
     this._cacheStore = this._metadata;
@@ -490,7 +498,7 @@ export class Metadata {
 
   /**
    * @description Registers a decoration-aware library and its version.
-   * @summary Stores the version string for an integrating library under the shared libraries metadata symbol, preventing duplicate registrations for the same library identifier.
+   * @summary Stores the version string for an integrating library under the shared libraries metadata symbol, preventing duplicate registrations for the same library identifier. Importing `@decaf-ts/decoration` invokes this method at module load to self-register the package name and version, so consumers do not need to register it explicitly.
    * @param {string} library Package name or identifier to register.
    * @param {string} version Semantic version string associated with the library.
    * @return {void}
@@ -514,6 +522,90 @@ export class Metadata {
   static libraries(): Record<string, string> {
     const symbol = Symbol.for(DecorationKeys.LIBRARIES);
     return this.innerGet(symbol) || {};
+  }
+
+  /**
+   * @description Registers a decorator value under a category and key.
+   * @summary Stores the decorator in the top-level metadata bucket identified by `Symbol.for(category)`, using the configured {@link Metadata.splitter} to resolve nested key paths within that bucket. Category names identify symbol buckets rather than nested paths; {@link DecorationKeys.DECORATORS} (`"decorators"`) coordinates with the existing validation decorator storage under `validation.<key>`. Both category and key must be non-empty, non-whitespace strings, and repeated registration of the same category and key is last-write-wins. This is the intended import-time registration mechanism for ModelBuilder discovery; extension packs and explicit install facades are not used.
+   * @template T Type of the registered decorator value.
+   * @param {string} category Category name whose `Symbol.for(category)` bucket receives the decorator.
+   * @param {string} key Key or splitter-delimited nested key path identifying the decorator within the category.
+   * @param {T} decorator Decorator value to store.
+   * @returns {void}
+   * @throws {Error} When `category` or `key` is not a non-empty string.
+   * @example
+   * const factory = (value: string) => value;
+   * Metadata.registerDecorator(DecoratorCategories.DECORATORS, "validation.custom", factory);
+   * const registered = Metadata.decorators(DecoratorCategories.DECORATORS, "validation.custom"); // factory
+   */
+  static registerDecorator<T = any>(
+    category: string,
+    key: string,
+    decorator: T
+  ): void {
+    if (typeof category !== "string" || !category.trim())
+      throw new Error("Metadata category must be a non-empty string");
+    if (typeof key !== "string" || !key.trim())
+      throw new Error("Metadata category key must be a non-empty string");
+    this.innerSet(Symbol.for(category), key, decorator);
+    this._categories.add(category);
+  }
+
+  /**
+   * @description Reads all decorators registered under a category.
+   * @summary Returns a defensive clone of the category's top-level metadata bucket (`Symbol.for(category)`) so callers cannot mutate stored registrations. Returns an empty object when the category bucket is absent, and also when `category` is not a non-empty string.
+   * @param {string} category Category name whose bucket should be read.
+   * @returns {Record<string, any>} Defensive clone of the category's decorator map, or `{}` when absent.
+   */
+  static decorators(category: string): Record<string, any>;
+  /**
+   * @description Reads a single decorator registered under a category and key.
+   * @summary Resolves the key within the category's top-level metadata bucket (`Symbol.for(category)`) using the configured {@link Metadata.splitter} and returns a defensive clone of the stored value. Returns `undefined` when the category or key is absent, and when `category` is not a non-empty string.
+   * @template T Expected decorator type.
+   * @param {string} category Category name whose bucket should be read.
+   * @param {string} key Key or splitter-delimited nested key path identifying the decorator within the category.
+   * @returns {T|undefined} Defensive clone of the registered decorator, or `undefined` when absent.
+   */
+  static decorators<T = any>(category: string, key: string): T | undefined;
+  /**
+   * @description Reads registered decorators for a category, optionally narrowed to a single key.
+   * @summary Dispatches to the whole-category or single-key read contract, returning defensive clones so callers cannot mutate the backing metadata store.
+   * @template T Expected decorator type when a key is provided.
+   * @param {string} category Category name whose bucket should be read.
+   * @param {string} [key] Optional key or splitter-delimited nested key path identifying a single decorator.
+   * @returns {T|Record<string, any>|undefined} Defensive clone of the whole category (`{}` when absent) or of the requested decorator (`undefined` when absent).
+   */
+  static decorators<T = any>(
+    category: string,
+    key?: string
+  ): T | Record<string, any> | undefined {
+    if (typeof category !== "string" || !category.trim())
+      return key === undefined ? {} : undefined;
+    if (key !== undefined && (typeof key !== "string" || !key.trim()))
+      return undefined;
+    const symbol = Symbol.for(category);
+    if (key === undefined) {
+      const value = this.innerGet(symbol);
+      return value === undefined
+        ? {}
+        : (this.cloneMetadataValue(value) as T & Record<string, any>);
+    }
+    const value = this.innerGet(symbol, key);
+    return value === undefined
+      ? undefined
+      : (this.cloneMetadataValue(value) as T);
+  }
+
+  /**
+   * @description Lists registered decorator category names.
+   * @summary Returns the category names recorded by {@link Metadata.registerDecorator} whose top-level metadata bucket (`Symbol.for(category)`) currently exists, preserving registration order. Categories whose bucket is absent are omitted.
+   * @returns {string[]} Array of registered category names that have an existing metadata bucket.
+   */
+  static categories(): string[] {
+    this.synchronizeCache();
+    return [...this._categories].filter(
+      (category) => this.innerGet(Symbol.for(category)) !== undefined
+    );
   }
 
   /**
@@ -544,4 +636,6 @@ export class Metadata {
     return this as unknown as ResolutionHost;
   }
 }
+
+Metadata.registerLibrary(PACKAGE_NAME, VERSION);
 

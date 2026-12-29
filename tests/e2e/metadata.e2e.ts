@@ -247,12 +247,20 @@ describe(`E2E Metadata Tests [${TEST_ROOT}]`, () => {
   });
 
   describe("Library Registration", () => {
-    it("should start with an empty library registry (no import-time self-registration)", () => {
+    it("should self-register @decaf-ts/decoration at import time", () => {
       const libraries = Metadata.libraries();
 
       expect(libraries).toBeDefined();
       expect(typeof libraries).toBe("object");
-      expect(libraries).toEqual({});
+      expect(libraries[lib.PACKAGE_NAME]).toBe(lib.VERSION);
+      expect(Object.keys(libraries)).toContain(lib.PACKAGE_NAME);
+    });
+
+    it("should throw when re-registering the import-time registered package", () => {
+      expect(() => {
+        Metadata.registerLibrary(lib.PACKAGE_NAME, "9.9.9");
+      }).toThrow();
+      expect(Metadata.libraries()[lib.PACKAGE_NAME]).toBe(lib.VERSION);
     });
 
     it("should register a library and throw when registering a duplicate", () => {
