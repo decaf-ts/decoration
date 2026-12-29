@@ -24,3 +24,5 @@
 !/workdocs/reports/jest.coverage.config.cjs
 /node_modules
 !.gitkeep
+workdocs/locks/*
+!workdocs/locks/.gitkeep

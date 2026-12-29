@@ -12,6 +12,32 @@ function deepFreezeResolvedValue<T>(value: T): T {
   return Object.freeze(value) as T;
 }
 
+function chainSignature(
+  constructors: Constructor[]
+): Array<{ name: string; parent: unknown }> {
+  return constructors.map((ctor) => ({
+    name: ctor.name,
+    parent: Object.getPrototypeOf(ctor),
+  }));
+}
+
+function chainMatches(
+  constructors: Constructor[],
+  chain: Array<{ name: string; parent: unknown }> | undefined
+): boolean {
+  if (!chain || chain.length !== constructors.length) return false;
+  for (let i = 0; i < constructors.length; i++) {
+    const ctor = constructors[i];
+    const signature = chain[i];
+    if (
+      ctor.name !== signature.name ||
+      Object.getPrototypeOf(ctor) !== signature.parent
+    )
+      return false;
+  }
+  return true;
+}
+
 /**
  * @description Cached resolved metadata entry for a constructor.
  * @summary Stores the identity checks and merged per-key values computed by the resolved metadata cache so repeated reads avoid re-walking the inheritance chain.
@@ -36,6 +62,7 @@ export interface ResolvedMetadataEntry {
    * @type {Constructor[]}
    */
   constructors: Constructor[];
+  chain: Array<{ name: string; parent: unknown }>;
   /**
    * @description Resolved metadata values keyed by metadata key.
    * @summary Includes `undefined` for whole-bucket reads alongside string and symbol keys for specific metadata paths. Cached misses are stored as `undefined`.
@@ -188,7 +215,9 @@ export function resolveMetadataKey(
   const parent = Object.getPrototypeOf(resolvedModel);
   if (
     cached &&
-    (cached.name !== resolvedModel.name || cached.parent !== parent)
+    (cached.name !== resolvedModel.name ||
+      cached.parent !== parent ||
+      !chainMatches(cached.constructors, cached.chain))
   ) {
     host.invalidate();
     cached = undefined;
@@ -220,6 +249,7 @@ export function resolveMetadataKey(
         name: resolvedModel.name,
         parent,
         constructors,
+        chain: chainSignature(constructors),
         values: new Map(),
       };
       host._resolved.set(resolvedModel, cached);
@@ -238,5 +268,5 @@ export function resolveMetadataKey(
     // Public reads retain the existing defensive-copy contract.
     return cloneMetadataValue(frozen);
   }
-  return value;
+  return cloneMetadataValue(value);
 }
