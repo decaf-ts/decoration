@@ -32,7 +32,7 @@ The decoration module provides a small, composable system for building and apply
 
 Documentation available [here](https://decaf-ts.github.io/decoration/)
 
-Minimal size: 91 KB kb gzipped
+Minimal size: 7.1 KB kb gzipped
 
 
 # Description
