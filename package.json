@@ -89,8 +89,8 @@
   },
   "homepage": "https://github.com/decaf-ts/decoration#readme",
   "devDependencies": {
-    "@decaf-ts/for-testing": "^1.4.0",
-    "@decaf-ts/utils": "^2.3.0",
+    "@decaf-ts/for-testing": "^1.4.1-0",
+    "@decaf-ts/utils": "^2.3.1-0",
     "@types/jest": "^30.0.0"
   },
   "license": "MPL-2.0",
